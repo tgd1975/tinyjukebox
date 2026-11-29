@@ -1,6 +1,7 @@
 """Central diagnostics on the box and in the library (docs/developer/library.md, section 4.22): what is collected,
 what is removed before it leaves the box, how the buffer stays bounded, and how the library keeps the records."""
 
+import datetime
 import logging
 import time
 
@@ -112,8 +113,11 @@ def test_an_error_wakes_the_delivery(collected):
 # --- the library ------------------------------------------------------------------------------------------------------
 
 
+TODAY = datetime.datetime.now(datetime.UTC).date().isoformat()  # records that are too old are pruned
+
+
 def record(seq, level="WARNING", **fields):
-    return {"seq": seq, "time": f"2026-10-19T10:00:{seq:02d}Z", "uptime": seq, "level": level, "component": "sync",
+    return {"seq": seq, "time": f"{TODAY}T00:00:{seq:02d}Z", "uptime": seq, "level": level, "component": "sync",
             "code": f"code {seq}", "message": f"message {seq}", **fields}  # fmt: skip
 
 
