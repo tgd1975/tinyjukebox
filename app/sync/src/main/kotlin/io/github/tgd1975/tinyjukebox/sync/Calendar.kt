@@ -9,14 +9,31 @@ import java.time.LocalDate
  *
  * - Day n of a locked calendar opens on n December of its year, by the date of the phone. A day once open stays open:
  *   the phone keeps the highest day it opened per calendar ([Kept]).
- * - `chapters`: the figure of day n plays the n-th track of the album, from its own position; `growing`: all figures
- *   share the position of the calendar ([key]).
+ * - `chapters`: the figure of day n plays the tracks of its [door], from its own position; `growing`: all figures share
+ *   the position of the calendar ([key]).
  */
 object Calendar {
     const val DAYS = 24
 
     /** The highest day a phone has opened of a calendar, for its year. */
     data class Kept(val year: Int, val day: Int)
+
+    /** The tracks of a day: their addresses, and the place of the first in the album (from 0). */
+    data class Door(val first: Int, val uris: List<String>) {
+        /** Where a saved position continues in the door; null: it is not one of its tracks. */
+        fun place(track: Int?, uri: String?): Int? = track?.takeIf { it in uris.indices && uris[it] == uri }
+    }
+
+    /** What the figure of [day] plays - null: the calendar has no tracks for it. */
+    fun door(calendar: JsonObject, day: Int): Door? {
+        val tracks = calendar["tracks"].array ?: return null
+        val range = calendar["doors"].array?.getOrNull(day - 1).array ?: return null
+        val first = range.getOrNull(0).int ?: return null
+        val last = range.getOrNull(1).int ?: return null
+        if (first < 1 || last < first || last > tracks.size) return null
+        val uris = tracks.subList(first - 1, last).map { it.obj?.get("uri").string ?: return null }
+        return Door(first - 1, uris)
+    }
 
     /** The key of the one position of a growing calendar - no uid of a tag looks like it. */
     fun key(targetId: String) = "calendar:$targetId"

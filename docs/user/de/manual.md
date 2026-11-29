@@ -450,7 +450,7 @@ gelegt, spielt sie ihren Kalender – ab dem 1. Dezember, Türchen für Türchen
 
 | Art | Auf Spotify | Was eine Figur spielt |
 | --- | --- | --- |
-| Kapitel | ein Album (oder eine Playlist) mit allen 24 Kapiteln von Anfang an | das Kapitel ihres Türchens, und hält an seinem Ende an; wieder aufgelegt, setzt sie fort, wo sie aufgehört hat, und ist es zu Ende gehört, beginnt ihr Kapitel von vorn |
+| Kapitel | ein Album (oder eine Playlist) mit allen 24 Türchen von Anfang an | die Titel ihres Türchens, und hält an ihrem Ende an; wieder aufgelegt, setzt sie fort, wo sie aufgehört hat, und ist es zu Ende gehört, beginnt ihr Türchen von vorn |
 | Wachsend | eine Playlist, an die Spotify jeden Tag das nächste Kapitel anfügt | dort, wo die letzte Figur aufgehört hat; ein seither dazugekommenes Kapitel spielt als Nächstes, ohne die alten. Gibt es noch nichts Neues, spielt das neueste Kapitel noch einmal |
 
 Einrichten (Rolle `admin`):
@@ -459,15 +459,22 @@ Einrichten (Rolle `admin`):
 2. Tab „Spotify“, „Neuen Adventskalender anlegen“: den Link einfügen, Art und Jahr wählen. „Erst ab seinem Tag“ ist
    eingeschaltet: Türchen 17 spielt ab dem 17. Dezember. Ausgeschaltet spielt jede Figur sofort – für einen Kalender
    vom Vorjahr.
-3. Tab „Tag-Verwaltung“: jeder Figur ihr Türchen zuordnen („Türchen 1“ bis „Türchen 24“ unter dem Namen des
+3. „Die 24 Türchen“ zeigt die Titel jedes Türchens, vorgeschlagen aus ihren Namen: Inhaltsangabe und Titelsong gehören
+   zu Türchen 1, Schlusssong und Outro zu Türchen 24. Erster und letzter Titel eines Türchens lassen sich ändern;
+   „Speichern“ steht unter der Tabelle. Gibt es keinen Vorschlag, liest „Titel des Kalenders“ die Titel neu oder nimmt
+   ihre Links.
+4. Tab „Tag-Verwaltung“: jeder Figur ihr Türchen zuordnen („Türchen 1“ bis „Türchen 24“ unter dem Namen des
    Kalenders). Scannen mit dem Handy geht wie bei jedem Tag (Abschnitt 13.5).
-4. Tab „Spotify“, „Die 24 Türchen“: zeigt die Figur jedes Türchens, die Türchen ohne Figur und wann jedes aufgeht.
+5. Tab „Spotify“, „Die 24 Türchen“: zeigt die Figur jedes Türchens, die Türchen ohne Figur und wann jedes aufgeht.
 
 - **Eine Figur eines späteren Türchens** spielt nichts, die LED blinkt gelb. Bleibt sie über Mitternacht liegen,
   startet sie von selbst, sobald ihr Tag beginnt. Ein offenes Türchen bleibt offen – auch nach dem Dezember und auch,
   wenn die Box ohne Internet war.
-- **Die Tasten** wirken wie bei jedem Spotify-Eintrag. Bei einem Kapitel beendet „weiter“ es und „zurück“ springt an
-  seinen Anfang – sie führen nie zu einem anderen Türchen.
+- **Die Tasten** wirken wie bei jedem Spotify-Eintrag. „Weiter“ und „zurück“ bleiben im Türchen – sie führen nie zu
+  einem anderen; „weiter“ beim letzten Titel beendet es.
+- **Autoplay:** Ist ein Titel zu Ende, spielt Spotify von sich aus andere Musik weiter. Die Box beendet den Titel vorher. Am
+  besten zusätzlich abschalten: Spotify-App mit dem Konto der Box, „Einstellungen und Datenschutz“, „Wiedergabe“,
+  „Autoplay“.
 - **Auf dem Handy** (Abschnitt 13.7) spielen die Figuren nach denselben Regeln, nach dem Datum des Handys.
 
 ---

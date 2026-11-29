@@ -520,7 +520,8 @@ the player.
   journal gets a line per track that was left (place, address, title, seconds, played to its end); the tracks passed
   while skipping are none.
 - **The end:** a track that Spotify added (`source: autoplay`) or nothing playing any more after the last track: the
-  player pauses and reports `FINISHED`.
+  player pauses and reports `FINISHED`. A pause at the end counts too, also if Soloist says 0:00 then, and for an
+  entry of one track any other track that follows its end: its queue may be empty, so the source is not known.
 - **The phone has no influence:** an event within 3 seconds after a command of the box is its answer; anything else
   came from the Spotify app and is undone – a pause (`play`), another track (back to the position of the box),
   shuffle, repeat, the volume. `device_changed` with `is_active: false` (music started elsewhere with the account):
@@ -539,8 +540,8 @@ the player.
 
 ### 4.2 Advent calendars
 
-An advent calendar (`TargetCalendar`, `data/target.py`) is an entry of Spotify with three more fields: `mode`
-(`chapters` or `growing`), `year` and `locked`; its `uri` is an album or a playlist (a podcast lists its newest episode
+An advent calendar (`TargetCalendar`, `data/target.py`) is an entry of Spotify with more fields: `mode`
+(`chapters` or `growing`), `year`, `locked`, `tracks` and `doors`; its `uri` is an album or a playlist (a podcast lists its newest episode
 first). Its 24 figures are tags linked to it with their day: `"target": {"type": "calendar", "id", "day"}`, 1–24. A
 tag links to one target, so a figure is in one calendar on one day; two figures on the same day are allowed.
 
@@ -552,11 +553,30 @@ synchronized. The Pi has no real-time clock; without network it starts with an o
 late, never early – and a day it opened once stays open when the clock is behind after a power cut. The date alone
 decides whether a figure plays; what Spotify has decides what it plays.
 
-**Chapters** (`SpotifyPlayer.first`, `single`): the figure of day n plays track n of the source, from its own
-position (the activity of its UID). The first time, and once finished, it starts at that track; a saved position of
-another track (the figure was linked to another day) starts it there too. When the track after it begins, the
-player pauses and reports `FINISHED` – it never runs into the next day. "Next" finishes it, "back" seeks to its
-beginning instead of going to the day before, "back" held starts it again.
+**The tracks and the doors** (chapters; `spotify/tracklist.py`): an album for Advent has more tracks than days – "Die
+drei !!!" 2026 has 37: a summary, the title song, 24 doors of one or two tracks, the final song and an outro. So the
+calendar keeps the tracks of its source (`tracks`: address, title, seconds) and for each day the first and the last of
+them (`doors`, counted from 1). The tracks come from the page with which Spotify embeds an album (no account, but no
+official interface; the first 100 tracks); if it cannot be read, their links are pasted. The doors are proposed from
+the titles ("7. Türchen - …", "Tag 07 - …", "Day 7"): what comes before the first door belongs to day 1, what comes
+after the last to day 24, a track without a number in between to the door before it; without numbers there is a
+proposal only for exactly 24 tracks. An admin changes them on the page. Another link reads the tracks anew.
+
+**Chapters** (`SpotifyPlayer.door`): the figure of day n plays the tracks of its door, from its own position (the
+activity of its UID; `track-id` is the place within the door). A position that is no track of the door (the figure was
+linked to another day, the doors were changed) starts at the beginning. A day without tracks ends in `BROKEN_ALBUM`.
+
+- Each track is started directly, with `play spotify:track:…`: Soloist cannot start an album at a track, and skipping
+  to it would take as many `next` as there are tracks before. If Spotify plays another address of the recording, a
+  track of the same length is taken for it; the position keeps the own address.
+- **The end of a track:** Spotify may go on with something else (autoplay), and whether Soloist obeys the switch
+  "Autoplay" of the account is not known. So the box ends a track by itself: `END_WATCH` (2 s) before the end it asks
+  Soloist for the position (`now --json` – an estimate may be ahead of a stream that got stuck), at the end it drops the
+  sound (`PipeReader.hush`: what `aplay` has already is heard) and starts the next track. If Soloist does not tell the
+  position, what it does is the sign: another track, a pause, also at 0:00, or nothing playing, near the end. Earlier
+  it is the phone, and undone.
+- "Next" goes to the next track and finishes after the last; "back" seeks to the start of the track, within its first
+  3 seconds it goes to the track before – never out of the door; "back" held starts the door again.
 
 **Growing:** all figures of the calendar share one activity, under the key and `tag-uid` `calendar:<target-id>`
 (`Activities.calendar_activity`); different calendars have their own. It plays on through the playlist and is
@@ -609,7 +629,7 @@ generated on every start from what the library delivered and the own changes tha
 | File | Key | Content |
 | --- | --- | --- |
 | `tags.json` | UID | `{"tag": {"uid", "name"}, "target": {"type": "album" \| "radio" \| "spotify" \| "calendar", "id"}, "created"}`; `id: -1` = not linked; a figure of a calendar also has `day` (1–24) |
-| `targets.json` | target ID | album: `{"target-id", "target-type": "album", "album-folder", "playlist", "created", "title", "cover"}`, folder relative to `albums-folder`, `title` missing in entries made before 0.11.0; station: `{"target-id", "target-type": "radio", "name", "url", "created", "cover"}`; `cover` (only for an album or a station that has one) is the name of an image in the images folder; entry of Spotify: `{"target-id", "target-type": "spotify", "name", "uri", "created", "cover"}`, `uri` is `spotify:<kind>:<id>`, `cover` an image `spotify-<random>` in the images folder; calendar: as an entry of Spotify with `mode` (`chapters`, `growing`), `year` and `locked`, `uri` an album or a playlist (section 4.2) (schema: `oneOf`) |
+| `targets.json` | target ID | album: `{"target-id", "target-type": "album", "album-folder", "playlist", "created", "title", "cover"}`, folder relative to `albums-folder`, `title` missing in entries made before 0.11.0; station: `{"target-id", "target-type": "radio", "name", "url", "created", "cover"}`; `cover` (only for an album or a station that has one) is the name of an image in the images folder; entry of Spotify: `{"target-id", "target-type": "spotify", "name", "uri", "created", "cover"}`, `uri` is `spotify:<kind>:<id>`, `cover` an image `spotify-<random>` in the images folder; calendar: as an entry of Spotify with `mode` (`chapters`, `growing`), `year`, `locked`, `tracks` (`uri`, `title`, `seconds`) and `doors` (24 times `[first, last]` or `null`), `uri` an album or a playlist (section 4.2) (schema: `oneOf`) |
 | `activity.json` | UID | `{"tag-uid", "target-id", "track-id", "track-time", "album-finished", "target-type"}`; an entry of Spotify (`target-type: spotify`) also has `track-uri`, the address of its track – so has a figure of a calendar; a growing calendar has one activity under `calendar:<target-id>` |
 
 - **Tag UIDs** are the complete UID (4 or 7 bytes) in hex with colons, e.g. `04:1A:2B:3C:4D:5E:6F`.

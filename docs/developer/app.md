@@ -109,9 +109,10 @@ of `STMOperation` that apply:
   Spotify refuses the registration, the tag says that it plays on a box.
 - **Figures of an advent calendar** follow the rules of a box ([architecture.md](architecture.md), section 4.2),
   with the logic in the sync module (`Calendar`, tested on the PC): the day opens by the date of the phone, and the
-  phone keeps the highest day it opened per calendar (shared preferences `calendar-days`). A chapter is the n-th
-  track (`skipToIndex`) and is finished when the next track begins; "next" finishes it, "previous" seeks to its
-  beginning. A growing calendar has one position on the phone under `calendar:<target-id>`; placed while finished,
+  phone keeps the highest day it opened per calendar (shared preferences `calendar-days`). A door plays its tracks
+  within the album (`skipToIndex` to the saved one) and is finished when a track after its last one begins; "next" on
+  the last finishes it, "previous" stays within the door. The saved place is the one within the door, as on a box. A
+  state of what played before – within 3 seconds, another address than the one asked for – is no answer. A growing calendar has one position on the phone under `calendar:<target-id>`; placed while finished,
   the player goes to the saved chapter and skips one further – if the context then says that Spotify plays what it
   added itself (autoplay), or no track follows within 3 seconds, it goes back to the saved chapter and plays it from
   its beginning.

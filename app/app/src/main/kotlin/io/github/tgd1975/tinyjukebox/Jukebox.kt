@@ -114,6 +114,7 @@ class Jukebox(private val context: Context, private val sync: Sync, private val 
     private var message: Int? = null
     private var spotify: SpotifyPlayer? = null // an entry of Spotify, in the Spotify app of the phone
     private var entry: String? = null // ... its id
+    private var door: Calendar.Door? = null // ... the tracks of the door of a calendar
     private var positionKey: String? = null // ... where its position is kept: the tag, or the growing calendar
     private val openDays = context.getSharedPreferences("calendar-days", Context.MODE_PRIVATE)
     private var tuned = 0 // counts the stations begun and the playbacks ended: a playlist that arrives late is dropped
@@ -455,7 +456,7 @@ class Jukebox(private val context: Context, private val sync: Sync, private val 
     // --- an entry of Spotify (app.md, section 3) -------------------------------------------------------------
 
     /** In the Spotify app of the phone, if the library gave the client id of the app at Spotify and the Spotify app is
-     * there; otherwise the tag plays on a box. [day]: of the figure of a calendar - a chapter plays alone, a growing
+     * there; otherwise the tag plays on a box. [day]: of the figure of a calendar - the tracks of its door play, a growing
      * calendar has one position for all its figures and goes onward once finished. */
     private fun startSpotify(id: String, value: JsonObject, day: Int? = null) {
         val client = sync.data.setting("spotify-client").string
@@ -465,17 +466,19 @@ class Jukebox(private val context: Context, private val sync: Sync, private val 
         }
         val calendar = value["target-type"].string == "calendar" && day != null
         val growing = calendar && Calendar.growing(value)
-        val chapter = calendar && !growing
-        val first = if (chapter) day - 1 else 0
+        door = if (calendar && !growing) Calendar.door(value, day) else null
+        if (calendar && !growing && door == null) return set(State.BROKEN_ALBUM, R.string.calendar_no_tracks)
+        val first = door?.first ?: 0
         val key = if (growing) Calendar.key(id) else uid
         val position = sync.data.working("position")[key]?.takeIf {
             it["target-id"].text == id && it["target-type"].string == "spotify"
         }
         val done = position?.get("album-finished").boolean == true
-        val place = position?.get("track-id").int ?: 0
+        val inDoor = door?.place(position?.get("track-id").int, position?.get("track-uri").string)
+        val place = if (door != null) first + (inDoor ?: 0) else position?.get("track-id").int ?: 0
         val onward = growing && done && position?.get("track-uri").string != null
         val saved = if (onward) SpotifyPlayer.Track(place, position?.get("track-uri").string, null)
-        else if (done || position == null || (chapter && place != first)) SpotifyPlayer.Track(first, null, null)
+        else if (done || position == null || (door != null && inDoor == null)) SpotifyPlayer.Track(first, null, null)
         else SpotifyPlayer.Track(place, position["track-uri"].string, null)
         val seconds = if (done || onward || saved.uri == null) 0.0 else position?.get("track-time").double ?: 0.0
         positionKey = key
@@ -487,7 +490,7 @@ class Jukebox(private val context: Context, private val sync: Sync, private val 
         message = null
         target = value
         loop.playing = true
-        spotify = SpotifyPlayer(context, client, uri, handler, spotifyListener, first, chapter)
+        spotify = SpotifyPlayer(context, client, uri, handler, spotifyListener, door)
             .also { it.start(saved, seconds, onward) }
         scheduleUpdate()
         scheduleAlive()
@@ -505,7 +508,7 @@ class Jukebox(private val context: Context, private val sync: Sync, private val 
 
         override fun trackLeft(track: SpotifyPlayer.Track, seconds: Double, toEnd: Boolean) {
             note(
-                "track", "album" to entry, "track" to track.index, "seconds" to Math.round(maxOf(0.0, seconds) * 10) / 10.0,
+                "track", "album" to entry, "track" to track.index - (door?.first ?: 0), "seconds" to Math.round(maxOf(0.0, seconds) * 10) / 10.0,
                 "to_end" to toEnd, "uri" to track.uri, "title" to track.title,
             )
             saveSpotify(tell = true)
@@ -530,16 +533,18 @@ class Jukebox(private val context: Context, private val sync: Sync, private val 
 
     /** The position of a tag of Spotify: the place of the track in the entry, its address and the second. */
     private fun saveSpotify(tell: Boolean, done: Boolean = false) {
-        val uid = positionKey ?: uid ?: return
+        val key = positionKey ?: uid ?: return
         val entry = entry ?: return
         val (track, seconds) = spotify?.position() ?: return
         if (track.uri == null && !done) return
+        val place = track.index - (door?.first ?: 0)
+        val uri = door?.uris?.getOrNull(place) ?: track.uri // the address of the calendar, whatever Spotify plays
         val value = json(
-            "tag-uid" to uid, "target-id" to entry, "track-id" to track.index,
+            "tag-uid" to key, "target-id" to entry, "track-id" to place,
             "track-time" to if (done) 0.0 else Math.round(seconds * 10) / 10.0, "target-type" to "spotify",
             "album-finished" to done,
-        ).let { if (track.uri != null) it.with(mapOf("track-uri" to track.uri)) else it }
-        store("the position of $uid") { sync.data.add("position", uid, value) }
+        ).let { if (uri != null) it.with(mapOf("track-uri" to uri)) else it }
+        store("the position of $key") { sync.data.add("position", key, value) }
         if (tell) loop.wake()
     }
 

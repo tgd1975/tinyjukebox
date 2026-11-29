@@ -363,6 +363,8 @@ label.thumb { display: grid; cursor: pointer; }
 .calendar-fields .year-input { flex: 0 0 6rem; }
 .calendar details { margin-top: .4rem; }
 .calendar textarea { flex: 3 1 20rem; }
+.calendar td:first-child, .calendar .tag-chip, .calendar .badge { white-space: nowrap; }
+.calendar .notice { padding: .4rem .6rem; border-radius: 8px; }
 .door { display: flex; gap: .3rem; align-items: center; }
 .door .door-input { width: 4.5rem; flex: none; }
 

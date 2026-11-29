@@ -14,6 +14,7 @@ import com.spotify.protocol.client.Subscription
 import com.spotify.protocol.mappers.gson.GsonMapper
 import com.spotify.protocol.types.PlayerContext
 import com.spotify.protocol.types.PlayerState
+import io.github.tgd1975.tinyjukebox.sync.Calendar
 
 /**
  * An entry of Spotify on the phone (docs/developer/app.md, section 3): it plays in the Spotify app of the
@@ -24,8 +25,9 @@ import com.spotify.protocol.types.PlayerState
  * - **The place of the track** follows from what the app asked for: next or the end of a track goes on by one,
  *   previous goes back by one.
  * - **The end:** Spotify plays something else by itself (autoplay: another context): the player pauses - finished.
- * - **A chapter of a calendar** ([single]): only the track at [first] plays - at its end, and with "next", the player is
- *   finished; "previous" goes to the beginning of the track, "previous" held to the beginning of the chapter.
+ * - **A door of a calendar** ([door]): its tracks of the album play, from [first] on - after the last one, and with "next"
+ *   on it, the player is finished; "previous" stays within the door, "previous" held goes to its beginning. The place of
+ *   a track is its place in the album.
  * - **Onward** (a growing calendar that was finished at the saved track): one track further; if Spotify plays what it
  *   added itself (autoplay), back to the saved track from its beginning.
  *
@@ -37,9 +39,11 @@ class SpotifyPlayer(
     private val uri: String,
     private val handler: Handler,
     private val listener: Listener,
-    private val first: Int = 0,
-    private val single: Boolean = false,
+    private val door: Calendar.Door? = null,
 ) {
+    private val first = door?.first ?: 0
+    private val last = door?.let { it.first + it.uris.size - 1 } ?: Int.MAX_VALUE
+
     data class Track(val index: Int, val uri: String?, val title: String?)
 
     interface Listener {
@@ -66,6 +70,7 @@ class SpotifyPlayer(
     private var began = 0L // position at which the playback of this track began
     private var step = 1 // what the next new track means: +1 (next, the end of a track) or -1 (previous)
     private var starting: Pair<Track, Double>? = null // the saved place, until the first state arrives
+    private var startingAt = 0L // when it was asked for: a state of what played before is no answer
     private var stopped = false
     private var done = false
     private var onward: Track? = null // looking whether a track follows this one (a growing calendar)
@@ -101,15 +106,21 @@ class SpotifyPlayer(
         player.setShuffle(false)
         player.setRepeat(0)
         val (saved, _) = starting ?: return
-        if (saved.index > 0) {
-            player.skipToIndex(uri, saved.index).setErrorCallback { post { player.play(uri) } }
-        } else {
-            player.play(uri)
-        }
+        goTo(saved.index)
         states = player.subscribeToPlayerState().setEventCallback { state -> post { state(state) } }
             as Subscription<PlayerState>
         contexts = player.subscribeToPlayerContext().setEventCallback { context -> post { context(context) } }
             as Subscription<PlayerContext>
+    }
+
+    /** To the track at [index] of the entry; the first state that fits is the answer. */
+    private fun goTo(index: Int) {
+        val player = remote?.playerApi ?: return
+        startingAt = SystemClock.elapsedRealtime()
+        if (index > 0 || door != null) player.skipToIndex(uri, index).setErrorCallback { post { player.play(uri) } }
+        else player.play(uri)
+        // a state comes with a change only: what plays then is the answer, whatever its address
+        handler.postDelayed({ if (starting != null) player.playerState.setResultCallback { state -> post { state(state) } } }, ANSWER_MS + 200)
     }
 
     private fun state(state: PlayerState) {
@@ -119,12 +130,15 @@ class SpotifyPlayer(
         if (start != null) {
             // the first state of the entry: the saved place, or the beginning if the track there is another one
             val (saved, seconds) = start
-            starting = null
-            if (saved.uri != null && saved.index > 0 && current.uri != saved.uri) {
+            val expected = saved.uri ?: door?.uris?.getOrNull(saved.index - first)
+            if (door != null && current.uri != expected && SystemClock.elapsedRealtime() - startingAt < ANSWER_MS) return
+            if (door == null && saved.uri != null && saved.index > 0 && current.uri != saved.uri) {
                 track = Track(0, null, null)
-                remote?.playerApi?.skipToIndex(uri, 0)?.setErrorCallback { post { remote?.playerApi?.play(uri) } }
+                starting = track to 0.0
+                goTo(0)
                 return
             }
+            starting = null
             track = Track(saved.index, current.uri, current.name)
             if (seconds > 0) remote?.playerApi?.seekTo((seconds * 1000).toLong())
             began = (seconds * 1000).toLong()
@@ -137,9 +151,10 @@ class SpotifyPlayer(
             if (candidate == null) handler.postDelayed({ acceptOnward() }, CONTEXT_MS)
             candidate = Track(track.index + 1, current.uri, current.name)
             began = state.playbackPosition
-        } else if (single && current.uri != track.uri) {
-            // the chapter has ended: the next track belongs to another day
-            return finishChapter()
+        } else if (done) {
+            return // finished: what Spotify does now is not of the entry
+        } else if (door != null && current.uri != track.uri && step > 0 && track.index >= last) {
+            return finishDoor() // the next track belongs to another day
         } else if (current.uri != track.uri) {
             // another track: the one before was left
             listener.trackLeft(track, (position - began) / 1000.0, step > 0 && position >= duration - END_TOLERANCE_MS)
@@ -174,7 +189,7 @@ class SpotifyPlayer(
         track = next
     }
 
-    private fun finishChapter() {
+    private fun finishDoor() {
         if (done) return
         done = true
         remote?.playerApi?.pause()
@@ -214,14 +229,14 @@ class SpotifyPlayer(
     }
 
     fun next() {
-        if (single) return finishChapter() // the next track is the next day
+        if (track.index >= last) return finishDoor() // the next track is the next day
         step = 1
         remote?.playerApi?.skipNext()
     }
 
     fun previous() {
-        if (single) { // the track before is the day before
-            remote?.playerApi?.seekTo(0)
+        if (door != null && (track.index <= first || position().second > BACK_SECONDS)) {
+            remote?.playerApi?.seekTo(0) // the track before the first is the day before
             return
         }
         step = -1
@@ -237,7 +252,7 @@ class SpotifyPlayer(
         candidate = null
         track = Track(first, null, null)
         starting = Track(first, null, null) to 0.0
-        remote?.playerApi?.skipToIndex(uri, first)?.setErrorCallback { post { remote?.playerApi?.play(uri) } }
+        goTo(first)
     }
 
     /** The tag is taken away: the track that plays is left, the Spotify app pauses. */
@@ -261,6 +276,12 @@ class SpotifyPlayer(
 
         /** A track counts as played to its end if no more than this is left. */
         const val END_TOLERANCE_MS = 3_000L
+
+        /** How long a state of what played before is no answer to a track that was asked for. */
+        const val ANSWER_MS = 3_000L
+
+        /** Up to this second of a track of a door "previous" goes to the track before. */
+        const val BACK_SECONDS = 3.0
 
         /** Onward: how long the player waits for the track after the saved one. */
         const val ONWARD_MS = 3_000L

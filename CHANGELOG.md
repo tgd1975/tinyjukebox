@@ -6,6 +6,21 @@ release takes its text from that section ([docs/developer/library.md](docs/devel
 The project is older than this file: work on it started in 2018, and the first box has played since Christmas 2019.
 The sections before 0.9.0, at the end of this file, were written afterwards from the commits of that time.
 
+## 0.50.0 – 2026-11-29
+
+- **The figures of an advent calendar play their door, not the n-th track.** In 0.49 the figure of day n played track n
+  of the album. Real albums have more tracks than days – "Die drei !!!" 2026 has 37, with a summary, a title song, doors
+  in two parts, a final song and an outro –, so every figure played the wrong thing. Now each day has a first and a last
+  track. They are read from Spotify and proposed from the titles; the tab "Spotify" shows them, and they can be changed
+  there. If Spotify does not say the tracks, their links are pasted.
+- **A figure starts at once,** whatever its day: the box plays the tracks of a door directly, without skipping through
+  the album, and "next" and "back" stay within the door.
+- **What Spotify plays on by itself (autoplay) is kept away** between the tracks of a door and at its end.
+- **An entry of Spotify with a single track ends.** If Spotify went on with another track that its queue did not show,
+  or stopped at 0:00, the box took that for the phone and started the track again.
+- The library is updated before the boxes, as always; a calendar made with 0.49 gets its tracks with "Read the tracks
+  again" in "Tracks of the calendar".
+
 ## 0.49.1 – 2026-11-09
 
 - **Two buttons for the emergency version, one per slot.** "Keep A as emergency version" and "Keep B as emergency

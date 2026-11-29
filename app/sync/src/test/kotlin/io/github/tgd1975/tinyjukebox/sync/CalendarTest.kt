@@ -47,4 +47,22 @@ class CalendarTest {
         assertTrue(Calendar.growing(json("mode" to "growing")))
         assertTrue(Calendar.locked(json()))
     }
+
+    @Test
+    fun `a door has its tracks`() {
+        val tracks = (0 until 37).map { json("uri" to "spotify:track:t$it", "title" to "", "seconds" to 1.0) }
+        val doors = listOf(listOf(1, 3), listOf(4, 4), listOf(5, 6)) + List(20) { null } + listOf(listOf(34, 37))
+        val source = json("mode" to "chapters", "tracks" to tracks, "doors" to doors)
+        assertEquals(Calendar.Door(0, listOf("spotify:track:t0", "spotify:track:t1", "spotify:track:t2")), Calendar.door(source, 1))
+        val third = Calendar.door(source, 3)!!
+        assertEquals(4, third.first)
+        assertEquals(1, third.place(1, "spotify:track:t5"))
+        assertNull(third.place(1, "spotify:track:t9"))
+        assertNull(third.place(7, "spotify:track:t5"))
+        assertNull(third.place(null, null))
+        assertEquals(4, Calendar.door(source, 24)!!.uris.size)
+        assertNull(Calendar.door(source, 4))
+        assertNull(Calendar.door(json("mode" to "chapters"), 1))
+        assertNull(Calendar.door(json("tracks" to tracks, "doors" to listOf(listOf(1, 99))), 1))
+    }
 }

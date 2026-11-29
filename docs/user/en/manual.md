@@ -441,7 +441,7 @@ plays its calendar – from 1 December on, day by day. There are two kinds:
 
 | Kind | On Spotify | What a figure plays |
 | --- | --- | --- |
-| Chapters | an album (or playlist) with all 24 chapters from the start | the chapter of its day, and stops at its end; placed again, it continues where it stopped, and once heard to the end it starts its chapter again |
+| Chapters | an album (or playlist) with all 24 doors from the start | the tracks of its door, and stops at their end; placed again, it continues where it stopped, and once heard to the end it starts its door again |
 | Growing | a playlist to which Spotify adds the next chapter every day | where the last figure stopped; a chapter added since plays next, without the old ones. If there is nothing new yet, the newest chapter plays again |
 
 Setting up (role `admin`):
@@ -449,15 +449,20 @@ Setting up (role `admin`):
 1. In the Spotify app: "Share" → "Copy link" of the album or the playlist.
 2. Tab "Spotify", "Create a new advent calendar": paste the link, choose the kind and the year. "Only from its day"
    is on: day 17 plays from 17 December on. Switched off, every figure plays at once – for a calendar of last year.
-3. Tab "Tag management": assign each figure its day ("Day 1" to "Day 24" under the name of the calendar). Scanning
+3. "The 24 days" shows the tracks of each day, proposed from their titles: the summary and the title song belong to
+   day 1, the final song and the outro to day 24. First and last track of a day can be changed; "Save" below the table.
+   If there is no proposal, "Tracks of the calendar" reads the tracks again or takes their links.
+4. Tab "Tag management": assign each figure its day ("Day 1" to "Day 24" under the name of the calendar). Scanning
    with the phone works as for every tag (section 13.5).
-4. Tab "Spotify", "The 24 days": shows the figure of each day, the days still without one, and when each day opens.
+5. Tab "Spotify", "The 24 days": shows the figure of each day, the days still without one, and when each day opens.
 
 - **A figure of a later day** plays nothing, and the LED blinks yellow. Left on the box past midnight, it starts by
   itself when its day begins. A day that is open stays open – also after December, and also when the box was
   without the internet.
-- **The buttons** work as for every entry of Spotify. With a chapter, "next" ends it and "back" goes to its
-  beginning – they never lead to another day.
+- **The buttons** work as for every entry of Spotify. "Next" and "back" stay within the door – they never lead to
+  another day; "next" on its last track ends it.
+- **Autoplay:** Spotify goes on with other music by itself when a track has ended. The box ends the track before that. It is best
+  switched off in addition: Spotify app with the account of the box, "Settings and privacy", "Playback", "Autoplay".
 - **On the phone** (section 13.7) the figures play with the same rules, by the date of the phone.
 
 ---

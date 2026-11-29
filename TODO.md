@@ -1,6 +1,6 @@
 # Todos
 
-Nächste Kennung: TD-21
+Nächste Kennung: TD-23
 
 Was nur du selbst tun kannst: Konto, Zahlung, Freigabe, Hardware in der Hand. Was ein Chat selbst kann, gehört nicht
 hierher. Eine Zeile je Todo: `- [ ] TD-<n> - **Was:** Befehl oder Link – warum. *(Chat)*`; wer eine Zeile anlegt,
@@ -14,13 +14,16 @@ lesen und nur eigene Zeilen ändern. Erledigt sofort abhaken, mit Datum am Ende
 - [ ] TD-17 - **Notfall-Version der Box „antonia“ erneuern:** sobald die Box 0.49.1 läuft (nach TD-18, Bibliothek
   zuerst), Tab „System“ → „A (…) als Notfall-Version merken“ oder „B (…) als Notfall-Version merken“ – die bewährte
   Version des Slots ersetzt die alte Notfall-Version 0.30.0. *(Notfall-Version)*
-- [ ] TD-19 - **Box „antonia“ auf 0.49.0 bringen:** nach TD-18 auf ihrer Seite unter „Version“ installieren. Warum:
-  erst dann kennt die Box Adventskalender. *(Adventskalender)*
-- [ ] TD-20 - **Adventskalender auf der Box ausprobieren:** die vier Zeilen „Advent calendar …“ in
-  `docs/developer/roadmap.md`, Abschnitt 1 (Album mit 24 Kapiteln, eigene Playlist mit angehängtem vierten Titel,
-  Figur eines späteren Tags, dieselben Figuren auf dem Handy) – braucht das Spotify-Konto der Box und ein Handy mit
-  der Spotify-App. Warum: ob Spotify ein neu angehängtes Kapitel zeigt und wie lange das Vorspulen dauert, lässt
-  sich nur mit dem echten Spotify prüfen. *(Adventskalender)*
+- [ ] TD-19 - **Bibliothek, dann Box „antonia“ auf 0.50.0 bringen:** sobald 0.50.0 veröffentlicht ist,
+  `./update_library.sh`, danach die Box auf ihrer Seite unter „Version“ installieren. Warum: erst 0.50 spielt die
+  richtigen Türchen von „Diebstahl im Weihnachtsdorf“; 0.49 überspringen. *(Adventskalender)*
+- [ ] TD-20 - **Adventskalender auf der Box ausprobieren:** die Zeilen mit „(0.50)“ und „Advent calendar …“ in
+  `docs/developer/roadmap.md`, Abschnitt 1 – vor allem das Ende eines Titels mit Autoplay an und aus. Warum: nur mit
+  dem echten Spotify zu prüfen. *(Adventskalender)*
+- [ ] TD-21 - **Soloist auf der Box aktualisieren:** Tab „Spotify“, Karte „Player“, „Jetzt aktualisieren“ – Build vom
+  27.11.2026. *(Adventskalender)*
+- [ ] TD-22 - **Autoplay im Spotify-Konto der Box ausschalten:** Spotify-App mit diesem Konto → Profilbild →
+  „Einstellungen und Datenschutz“ → „Wiedergabe“ → „Autoplay“. *(Adventskalender)*
 
 ## Erledigt
 
