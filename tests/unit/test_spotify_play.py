@@ -111,11 +111,15 @@ class FakeSoloist:
 class FakeReader:
     def __init__(self):
         self.muted = True
+        self.hushed = False
         self.last_sound = time.monotonic()
         self.restarted = 0
 
     def silence(self):
         self.muted = True
+
+    def hush(self):
+        self.muted = self.hushed = True
 
     def sound(self):
         self.muted = False

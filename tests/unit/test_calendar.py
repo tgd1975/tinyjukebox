@@ -3,26 +3,29 @@ the console, the locked figure on the box, and how a chapter and a growing playl
 (docs/developer/architecture.md, section 4.2)."""
 
 import datetime
+import io
 import json
+import time
 from typing import Any, cast
 
 import jsonschema
 import pytest
 
 from tests.support import CREATED, TAG_UNMAPPED, deliver_rfid, noop, wait_for
-from tests.unit.test_spotify_play import FakeEngine, FakePlayer, FakeSoloist, playing
+from tests.unit.test_spotify_play import FakeEngine, FakePlayer, FakeSoloist, item, playing
 from tests.unit.test_web import JPEG, _fast_server, certificate, make_box, quote  # noqa: F401 - fixtures
-from tinyjukebox.albumplayer.spotifyplayer import SpotifyPlayer, SpotifyState, Track
+from tinyjukebox.albumplayer.spotifyplayer import OWN_WINDOW, SpotifyPlayer, SpotifyState, Track
 from tinyjukebox.data.activity import ActivityAlbum, calendar_key
 from tinyjukebox.data.common import TargetType
 from tinyjukebox.data.opendays import OpenDays
 from tinyjukebox.data.tag import Tag
-from tinyjukebox.data.target import TargetCalendar, check_calendar_link
+from tinyjukebox.data.target import CalendarTrack, TargetCalendar, check_calendar_doors, check_calendar_link
 from tinyjukebox.data.targets import Targets
 from tinyjukebox.rgbled import Color
 from tinyjukebox.schema.tags import schema as tags_schema
 from tinyjukebox.schema.targets import schema as targets_schema
 from tinyjukebox.spotify.oembed import Found
+from tinyjukebox.spotify.tracklist import pasted_tracks, propose_doors, read_tracks
 from tinyjukebox.stm.playspotify import PlaySpotify, States
 from tinyjukebox.stm.stmoperation import States as StmStates
 from tinyjukebox.stm.stmoperation import STMOperation
@@ -30,7 +33,16 @@ from tinyjukebox.stm.stmoperation import STMOperation
 URI = "spotify:album:4aawyAB9vmqN3uQ7FjRGTy"
 CALENDAR = {"target-id": "31", "target-type": "calendar", "name": "Adventskalender", "uri": URI, "mode": "chapters",
             "year": 2026, "locked": True, "created": CREATED}  # fmt: skip
-TRACKS = [f"spotify:track:c{i}" for i in range(24)]
+TRACKS = [f"spotify:track:c{i}" for i in range(40)]
+TITLES = ["Inhaltsangabe", "Titelsong"]
+for number in range(1, 25):
+    parts = 2 if number in (3, 7, 10, *range(19, 25)) else 1
+    TITLES += [f"{number}. Türchen - A" + (f" - Teil 0{part}" if parts > 1 else "") for part in range(1, parts + 1)]
+TITLES += ["Schlusssong", "Outro"]
+"""As "Die drei !!!" 2026 on Spotify: 37 tracks."""
+SOURCE = [CalendarTrack(f"spotify:track:d{i}", title, 100.0 + i) for i, title in enumerate(TITLES)]
+WITH_DOORS: dict[str, Any] = {**CALENDAR, "tracks": [track.to_dict() for track in SOURCE],
+                              "doors": [door and list(door) for door in propose_doors(SOURCE)]}  # fmt: skip
 
 
 def day(n: int, year: int = 2026) -> datetime.date:
@@ -135,6 +147,79 @@ def test_a_growing_calendar_has_one_position(library):
                       "album-finished": True, "target-type": "spotify", "track-uri": TRACKS[4]}  # fmt: skip
 
 
+# --- the tracks and the doors -----------------------------------------------------------------------------------------
+
+
+def page(entity):
+    data = {"props": {"pageProps": {"state": {"data": {"entity": entity}}}}}
+    return f'<html><script id="__NEXT_DATA__" type="application/json">{json.dumps(data)}</script></html>'.encode()
+
+
+def opener(answer):
+    def open_(request, timeout):
+        if isinstance(answer, Exception):
+            raise answer
+        return io.BytesIO(answer)
+
+    return open_
+
+
+def test_the_tracks_are_read_from_the_page_of_spotify(logger):
+    entity = {"trackList": [{"uri": "spotify:track:abc", "title": " 1. Türchen ", "duration": 332709},
+                            {"uri": "spotify:episode:def"}, {"uri": "nope"}, 7]}  # fmt: skip
+    assert read_tracks(URI, logger, opener(page(entity))) == [
+        CalendarTrack("spotify:track:abc", "1. Türchen", 332.7), CalendarTrack("spotify:episode:def")]  # fmt: skip
+    for answer in (b"<html>", page({}), page({"trackList": 3}), OSError("x"), b'id="__NEXT_DATA__">{</script>'):
+        assert read_tracks(URI, logger, opener(answer)) == []
+
+
+def test_pasted_links():
+    text = "https://open.spotify.com/track/abc?si=1\n\n spotify:track:def \n"
+    assert pasted_tracks(text) == [CalendarTrack("spotify:track:abc"), CalendarTrack("spotify:track:def")]
+    for wrong in ("spotify:album:abc", "hello"):
+        with pytest.raises(ValueError, match="Spotify"):
+            pasted_tracks(wrong)
+
+
+def titled(*titles):
+    return [CalendarTrack(f"spotify:track:t{i}", title) for i, title in enumerate(titles)]
+
+
+def test_doors_are_proposed_from_the_titles():
+    doors = propose_doors(SOURCE)
+    assert len(SOURCE) == 37
+    assert doors[:7] == [(1, 3), (4, 4), (5, 6), (7, 7), (8, 8), (9, 9), (10, 11)]  # summary and title song: day 1
+    assert doors[23] == (34, 37)  # final song and outro: day 24
+    assert sorted(place for door in doors if door for place in range(door[0], door[1] + 1)) == list(range(1, 38))
+    # other ways to number them
+    assert propose_doors(titled("Titelsong", "Tag 01 - A - Teil 01", "Tag 02 - B", "Tag 02 - C"))[:3] == [
+        (1, 2), (3, 4), None]  # fmt: skip
+    assert propose_doors(titled("Day 1", "an interlude", "Day 2"))[:2] == [(1, 2), (3, 3)]
+    # a track per day without numbers; anything else has no proposal
+    assert propose_doors(titled(*"x" * 24)) == [(place, place) for place in range(1, 25)]
+    assert propose_doors(titled(*"x" * 23)) == [None] * 24
+    assert propose_doors([]) == [None] * 24
+    # without day 1 the beginning belongs to no day, and a second calendar in a playlist is not taken
+    assert propose_doors(titled("Titelsong", "Tag 2", "Tag 3", "Tag 1"))[:3] == [None, (2, 2), (3, 3)]
+
+
+def test_doors_of_a_calendar(logger):
+    calendar = TargetCalendar(dict(WITH_DOORS), logger, noop)
+    assert calendar.to_dict() == WITH_DOORS
+    jsonschema.validate({"31": calendar.to_dict()}, targets_schema)
+    assert [track.title for track in calendar.door(1)] == ["Inhaltsangabe", "Titelsong", "1. Türchen - A"]
+    doors: list[Any] = [None] * 24
+    doors[2] = [5, 5]
+    calendar.set_tracks(calendar.tracks, doors)
+    assert [len(calendar.door(day)) for day in (1, 3)] == [0, 1]
+    for wrong in (None, [], [[1, 1]] * 23, [[0, 1]] + [None] * 23, [[2, 1]] + [None] * 23, [[1, 38]] + [None] * 23,
+                  [[1]] + [None] * 23, [["1", "2"]] + [None] * 23, [[True, True]] + [None] * 23):  # fmt: skip
+        with pytest.raises(ValueError, match=r"day"):
+            check_calendar_doors(wrong, 37)
+    damaged = TargetCalendar({**WITH_DOORS, "doors": [[1, 99]] + [None] * 23}, logger, noop)
+    assert damaged.door(1) == []
+
+
 # --- the open days ----------------------------------------------------------------------------------------------------
 
 
@@ -178,6 +263,7 @@ def test_a_damaged_file_of_open_days(logger, tmp_path):
 def calendars(make_box):  # noqa: F811 - the fixture
     box = make_box()
     box.control.spotify_lookup = lambda uri: Found("Adventskalender 2026", JPEG)
+    box.control.calendar_tracks = lambda uri: list(SOURCE)
     box.control.open_days = OpenDays(None, box.logger, Today(day(10)))
     return box
 
@@ -197,7 +283,8 @@ def test_calendars_crud(calendars, library):
     assert (calendar["name"], calendar["uri"], calendar["mode"], calendar["year"], calendar["locked"]) == (
         "Adventskalender 2026", URI, "chapters", 2026, True)  # fmt: skip
     assert [d["day"] for d in calendar["days"]] == list(range(1, 25))
-    assert calendar["days"][9] == {"day": 10, "opens": "2026-12-10", "open": True, "tags": []}
+    assert calendar["days"][9] == {"day": 10, "opens": "2026-12-10", "open": True, "tags": [], "door": [14, 15],
+                                   "seconds": 227}  # fmt: skip
     assert calendar["days"][10]["open"] is False
     assert user.get(f"/api/calendars/{calendar_id}/cover").content == JPEG
     assert admin.get("/api/spotify").json == []  # a calendar is no entry of Spotify
@@ -210,11 +297,37 @@ def test_calendars_crud(calendars, library):
     assert admin.patch(f"/api/calendars/{calendar_id}", {"year": "next"}).status == 400
     with open(library.targets_file) as f:
         stored = json.load(f)[calendar_id]
+    assert [track["title"] for track in stored.pop("tracks")] == TITLES
+    assert stored.pop("doors")[0] == [1, 3]
     assert stored | {"created": None, "cover": None} == {
         "target-id": calendar_id, "target-type": "calendar", "name": "Mine", "uri": URI, "mode": "growing",
         "year": 2026, "locked": False, "created": None, "cover": None}  # fmt: skip
     assert admin.delete(f"/api/calendars/{calendar_id}").status == 204
     assert admin.delete(f"/api/calendars/{calendar_id}").status == 404
+
+
+def test_tracks_and_doors_of_a_calendar(calendars):
+    admin, user = calendars.admin(), calendars.user()
+    calendar = admin.post("/api/calendars", {"link": URI, "mode": "chapters", "year": 2026}).json
+    path = f"/api/calendars/{calendar['id']}"
+    assert [track["title"] for track in calendar["tracks"]] == TITLES
+    assert (calendar["days"][2]["door"], calendar["days"][2]["seconds"]) == ([5, 6], 209)
+    doors = [day["door"] for day in calendar["days"]]
+    doors[2] = [5, 5]
+    assert user.put(f"{path}/doors", {"doors": doors}).status == 403
+    assert admin.put(f"{path}/doors", {"doors": doors}).json["days"][2]["door"] == [5, 5]
+    assert admin.put(f"{path}/doors", {"doors": doors[:5]}).status == 400
+    assert admin.put(f"{path}/doors", {"read": True}).json["days"][2]["door"] == [5, 6]  # proposed anew
+    assert admin.put(f"{path}/doors", {"links": "nope"}).status == 400
+    assert admin.put(f"{path}/doors", {"links": ""}).status == 400
+    pasted = admin.put(f"{path}/doors", {"links": "\n".join(f"spotify:track:p{i}" for i in range(24))}).json
+    assert pasted["days"][23]["door"] == [24, 24]
+    calendars.control.calendar_tracks = lambda uri: []  # Spotify's page cannot be read
+    assert admin.put(f"{path}/doors", {"read": True}).status == 409
+    assert admin.get(path).json["tracks"][0]["uri"] == "spotify:track:p0"  # nothing is lost
+    other = admin.patch(path, {"link": "spotify:album:other"}).json  # another source, other tracks
+    assert (other["tracks"], other["days"][0]["door"]) == ([], None)
+    assert admin.patch(path, {"name": "still here"}).json["name"] == "still here"
 
 
 def test_figures_of_a_calendar(calendars):
@@ -330,7 +443,7 @@ def test_a_figure_of_a_later_day_waits_for_its_day(figures, pubsub):
     assert rgbled.last() == ("blink", Color.YELLOW)
     assert not started
     today.date = day(17)  # midnight passes while the figure lies on the box
-    wait_for(lambda: started)
+    assert wait_for(lambda: started)
     stm.wait_until_idle()
     assert stm.get_active_state() == StmStates.PLAY_ALBUM
     assert started[-1].day == 17
@@ -352,29 +465,217 @@ def test_the_figures_of_a_growing_calendar_share_one_position(figures, pubsub, l
 # --- how a calendar plays ---------------------------------------------------------------------------------------------
 
 
-def test_a_chapter_plays_alone(logger):
-    engine = FakeEngine(FakeSoloist(tracks=TRACKS[:5]))
+class DoorSoloist(FakeSoloist):
+    """Plays tracks by their own address; ``lengths`` in seconds. At the end of a track a test says what follows.
+    ``tells``: it answers ``now`` with the position."""
+
+    def __init__(self, length=200.0, tells=True, instead=None):
+        super().__init__(tracks=[])
+        self.length, self.tells, self.instead = length, tells, instead or {}
+        self.playing: str | None = None
+        self.since = 0.0
+
+    def _track(self, uri):
+        self.emit(type="queue_changed", upcoming=[], previous=[])
+        self.emit(type="track_changed", item=item(uri, self.length))
+        self.seek(0)
+
+    def seek(self, ms):
+        self.since = time.time() - ms / 1000
+        self.emit(type="position_sync", position={"position_ms": ms, "timestamp_ms": time.time() * 1000, "speed": 1.0})
+
+    def ctl(self, *args):
+        if args[0] == "play" and len(args) == 2:
+            self.commands.append(" ".join(args))
+            self.playing = self.instead.get(args[1], args[1])
+            self._track(self.playing)
+            self.emit(type="playback_changed", status="playing")
+            return ""
+        if args[0] == "seek":
+            self.commands.append(" ".join(args))
+            self.seek(int(args[1]))
+            return ""
+        return super().ctl(*args)
+
+    def json(self, *args):
+        if args[0] != "now" or not self.tells:
+            return {}
+        position = {"position_ms": (time.time() - self.since) * 1000, "timestamp_ms": time.time() * 1000, "speed": 1.0}
+        return {"status": "playing", "item": item(self.playing), "position": position}
+
+
+FOREIGN = "spotify:track:foreign"
+DOOR = tuple(Track(place, uri, f"Part {place + 1}", 200.0) for place, uri in enumerate(TRACKS[33:36]))
+
+
+class Door:
+    """A player with the tracks of a door, and what it reported."""
+
+    def __init__(self, logger, soloist, tracks=DOOR, start=None, seconds=0.0):
+        self.engine = FakeEngine(soloist)
+        self.soloist = soloist
+        self.finished: list[bool] = []
+        self.tracks: list[tuple[int, str | None, bool]] = []
+        self.player = SpotifyPlayer(logger, URI, cast(Any, self.engine), wait=2.0, retry_delays=(0.05,))
+        self.player.door = tracks
+        self.player.on_finished = lambda: self.finished.append(True)
+        self.player.on_track = lambda t, s, end: self.tracks.append((t.index, t.uri, end))
+        self.player.start(start or Track(), seconds)
+        playing(self.player)
+
+    def plays(self):
+        return self.player.position()[0].uri
+
+    def to_the_end(self, left):
+        self.soloist.seek(round((self.soloist.length - left) * 1000))
+
+
+@pytest.fixture
+def make_door(logger):
+    doors: list[Door] = []
+
+    def make(soloist=None, **kwargs):
+        doors.append(Door(logger, soloist or DoorSoloist(), **kwargs))
+        return doors[-1]
+
+    yield make
+    for door in doors:
+        door.player.stop()
+
+
+def test_the_tracks_of_a_door_are_started_directly(make_door):
+    door = make_door()
+    assert [c for c in door.soloist.commands if c.startswith(("play", "next"))] == [f"play {DOOR[0].uri}"]
+    resumed = make_door(start=Track(1, DOOR[1].uri), seconds=42.0)
+    assert "next" not in resumed.soloist.commands
+    assert resumed.soloist.commands[-2:] == [f"play {DOOR[1].uri}", "seek 42000"]
+    assert not resumed.engine.reader.muted
+
+
+def test_the_box_ends_a_track_before_spotify_goes_on(make_door):
+    """Soloist tells the position: the box drops the sound at the end and starts the next track by itself."""
+    door = make_door()
+    door.to_the_end(1.0)
+    assert wait_for(lambda: door.plays() == DOOR[1].uri and not door.engine.reader.muted)
+    door.to_the_end(1.0)
+    assert wait_for(lambda: door.plays() == DOOR[2].uri and not door.engine.reader.muted)
+    assert door.tracks == [(0, DOOR[0].uri, True), (1, DOOR[1].uri, True)]
+    door.to_the_end(0.5)
+    assert wait_for(lambda: door.finished)
+    assert door.player.state == SpotifyState.FINISHED
+    assert door.engine.reader.hushed  # its last moment is heard, what follows is not
+    assert door.engine.reader.muted
+    assert door.tracks[-1] == (2, DOOR[2].uri, True)
+    assert door.plays() == DOOR[2].uri
+
+
+def test_a_stream_that_got_stuck_is_not_cut_off(make_door):
+    """The estimate of the box is at the end, but Soloist says it is not: the track plays on."""
+    door = make_door()
+    door.soloist.since = time.time() - 100  # where Soloist really is; the box is told nothing of it
+    position = {"position_ms": 199000, "timestamp_ms": time.time() * 1000, "speed": 1.0}
+    door.soloist.emit(type="position_sync", position=position)
+    assert wait_for(lambda: door.player.position()[1] < 120)
+    time.sleep(1.5)
+    assert door.plays() == DOOR[0].uri
+    assert not door.engine.reader.muted
+
+
+@pytest.mark.parametrize("sign", ["foreign track", "autoplay", "paused at the end", "paused at 0:00", "idle"])
+def test_what_soloist_does_at_the_end_of_a_track(make_door, sign):
+    """Soloist does not tell the position: whatever it does at the end, the next track of the door starts."""
+    door = make_door(DoorSoloist(tells=False))
+    soloist = door.soloist
+    if "paused" in sign:
+        time.sleep(OWN_WINDOW + 0.2)  # before, a pause could be the answer to a command of the box
+    door.to_the_end(0.5)
+    if sign == "autoplay":
+        soloist.emit(type="queue_changed", previous=[], upcoming=[{"uid": "a", "source": "autoplay",
+                                                                   "item": item(FOREIGN)}])  # fmt: skip
+    if sign in ("foreign track", "autoplay", "paused at 0:00"):  # the position of what follows may come first
+        soloist.emit(
+            type="position_sync", position={"position_ms": 0, "timestamp_ms": time.time() * 1000, "speed": 0.0}
+        )
+    if sign in ("foreign track", "autoplay"):
+        soloist.emit(type="track_changed", item=item(FOREIGN))
+    else:
+        soloist.emit(type="playback_changed", status="idle" if sign == "idle" else "paused")
+    assert wait_for(lambda: door.plays() == DOOR[1].uri)
+    assert soloist.commands[-1] == f"play {DOOR[1].uri}"
+
+
+def test_the_phone_does_not_leave_the_door(make_door):
+    door = make_door()
+    door.soloist.seek(60_000)
+    door.soloist.emit(type="track_changed", item=item(FOREIGN))
+    assert wait_for(lambda: door.soloist.commands[-1].startswith("seek 6"))
+    assert door.plays() == DOOR[0].uri
+    assert not door.finished
+
+
+def test_buttons_within_a_door(make_door):
+    door = make_door()
+    door.player.prev()  # before the first track there is nothing
+    assert wait_for(lambda: door.soloist.commands[-1] == "seek 0")
+    door.player.next()
+    assert wait_for(lambda: door.plays() == DOOR[1].uri)
+    door.soloist.seek(50_000)
+    door.player.prev()
+    assert wait_for(lambda: door.soloist.commands[-1] == "seek 0")
+    assert door.plays() == DOOR[1].uri
+    door.player.prev()
+    assert wait_for(lambda: door.plays() == DOOR[0].uri)
+    door.player.next()
+    door.player.next()
+    assert wait_for(lambda: door.plays() == DOOR[2].uri)
+    door.player.next()  # after the last track: finished, never another day
+    assert wait_for(lambda: door.finished)
+    assert door.tracks[-1] == (2, DOOR[2].uri, False)
+    door.player.restart()
+    assert wait_for(lambda: door.player.state == SpotifyState.PLAYING and door.plays() == DOOR[0].uri)
+
+
+def test_back_in_a_pause_stays_paused(make_door):
+    door = make_door(start=Track(1, DOOR[1].uri))
+    door.player.pause()
+    assert wait_for(lambda: door.player.state == SpotifyState.PAUSED)
+    door.player.prev()
+    assert wait_for(lambda: door.plays() == DOOR[0].uri)
+    assert door.engine.reader.muted
+    assert wait_for(lambda: door.soloist.commands[-1] == "pause")
+
+
+def test_another_address_of_the_same_recording(make_door):
+    """Spotify plays a track under another address: taken if it is as long; the position keeps the own address."""
+    door = make_door(DoorSoloist(instead={DOOR[0].uri: "spotify:track:relinked"}))
+    assert door.plays() == DOOR[0].uri
+    door.to_the_end(0.5)
+    door.soloist.emit(type="track_changed", item=item(FOREIGN))
+    assert wait_for(lambda: door.plays() == DOOR[1].uri)
+
+
+@pytest.mark.parametrize("sign", ["foreign", "paused"])
+def test_an_entry_of_one_track_ends(logger, sign):
+    """Not only doors: after the only track of an entry a foreign one or a pause at 0:00 is its end, no endless loop."""
+    soloist = DoorSoloist()
     finished: list[bool] = []
-    played = SpotifyPlayer(logger, "spotify:album:a", cast(Any, engine), wait=2.0, retry_delays=(0.05,))
-    played.first, played.single = 2, True
-    played.on_finished = lambda: finished.append(True)
-    played.start(Track(2), 0.0)
+    player = SpotifyPlayer(logger, FOREIGN + "x", cast(Any, FakeEngine(soloist)), wait=2.0, retry_delays=(0.05,))
+    player.on_finished = lambda: finished.append(True)
+    player.start(Track(), 0.0)
     try:
-        playing(played)
-        assert played.position()[0].uri == TRACKS[2]
-        played.prev()  # the start of the chapter, not the day before
-        wait_for(lambda: "seek 0" in engine.soloist.commands)
-        assert played.position()[0].uri == TRACKS[2]
-        engine.soloist.ctl("next")  # the chapter ended: Soloist goes on to the next track
-        wait_for(lambda: finished)
-        assert played.state == SpotifyState.FINISHED
-        assert played.position()[0].uri == TRACKS[2]  # the position stays at the chapter
-        played.restart()
-        wait_for(lambda: played.state == SpotifyState.PLAYING and played.position()[0].uri == TRACKS[2])
-        played.next()  # "next" ends the chapter
-        wait_for(lambda: len(finished) == 2)
+        playing(player)
+        time.sleep(OWN_WINDOW + 0.2)  # what comes later is no answer to a command of the box
+        soloist.seek(199_800)
+        soloist.emit(
+            type="position_sync", position={"position_ms": 0, "timestamp_ms": time.time() * 1000, "speed": 0.0}
+        )
+        if sign == "foreign":
+            soloist.emit(type="track_changed", item=item(FOREIGN))
+        else:
+            soloist.emit(type="playback_changed", status="paused")
+        assert wait_for(lambda: finished)
     finally:
-        played.stop()
+        player.stop()
 
 
 @pytest.mark.parametrize(("tracks", "expected"), [(TRACKS[:4], TRACKS[3]), (TRACKS[:3], TRACKS[2])])
@@ -429,23 +730,33 @@ def activity(track_id, seconds, finished, uri, logger):
     return ActivityAlbum(entry, noop, logger)
 
 
-def test_a_chapter_starts_at_its_day(make_calendar_play, logger):
-    play = make_calendar_play(figure_day=3)
-    assert (play.fake.first, play.fake.single) == (2, True)
-    assert play.fake.calls[0] == ("start", Track(2), 0.0, False)
-    resumed = make_calendar_play(activity=activity(2, 31.0, False, TRACKS[2], logger), figure_day=3)
-    assert resumed.fake.calls[0] == ("start", Track(2, TRACKS[2]), 31.0, False)
-    again = make_calendar_play(activity=activity(2, 199.0, True, TRACKS[2], logger), figure_day=3)
-    assert again.fake.calls[0] == ("start", Track(2), 0.0, False)
-    other = make_calendar_play(activity=activity(7, 10.0, False, TRACKS[7], logger), figure_day=3)
-    assert other.fake.calls[0] == ("start", Track(2), 0.0, False)  # the position of another day
+def test_a_figure_plays_the_tracks_of_its_door(make_calendar_play, logger):
+    uris = [track["uri"] for track in WITH_DOORS["tracks"]]
+    play = make_calendar_play(WITH_DOORS, figure_day=3)  # day 3 has two parts
+    assert [track.uri for track in play.fake.door] == uris[4:6]
+    assert play.fake.calls[0] == ("start", Track(), 0.0, False)
+    resumed = make_calendar_play(WITH_DOORS, activity(1, 31.0, False, uris[5], logger))
+    assert resumed.fake.calls[0] == ("start", Track(1, uris[5]), 31.0, False)
+    again = make_calendar_play(WITH_DOORS, activity(1, 199.0, True, uris[5], logger))
+    assert again.fake.calls[0] == ("start", Track(), 0.0, False)
+    for other in (activity(1, 10.0, False, uris[9], logger), activity(7, 10.0, False, uris[5], logger)):
+        assert make_calendar_play(WITH_DOORS, other).fake.calls[0] == ("start", Track(), 0.0, False)
+    first = make_calendar_play(WITH_DOORS, figure_day=1)
+    assert [track.title for track in first.fake.door] == ["Inhaltsangabe", "Titelsong", "1. Türchen - A"]
+    last = make_calendar_play(WITH_DOORS, figure_day=24)
+    assert [track.title for track in last.fake.door][-2:] == ["Schlusssong", "Outro"]
     assert play.get_info()["day"] == 3
+
+
+def test_a_day_without_tracks_cannot_be_played(make_calendar_play):
+    with pytest.raises(RuntimeError, match="day 3"):
+        make_calendar_play(CALENDAR, figure_day=3)
 
 
 def test_a_finished_growing_calendar_goes_onward(make_calendar_play, logger):
     play = make_calendar_play(ENTRY_GROWING, activity(4, 200.0, True, TRACKS[4], logger))
     assert play.fake.calls[0] == ("start", Track(4, TRACKS[4]), 0.0, True)
-    assert not getattr(play.fake, "single", False)
+    assert not getattr(play.fake, "door", ())
     resumed = make_calendar_play(ENTRY_GROWING, activity(4, 50.0, False, TRACKS[4], logger))
     assert resumed.fake.calls[0] == ("start", Track(4, TRACKS[4]), 50.0, False)
     assert play.get_state() == States.PLAY

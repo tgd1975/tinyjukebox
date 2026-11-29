@@ -679,7 +679,8 @@ function renderStatus(status) {
   const spotifyTrack = spotify && spotify.track && spotify.track.title;
   $("now-track").hidden = !hasTrack && !spotifyTrack;
   if (spotifyTrack) {
-    $("now-track-title").textContent = `${spotify.track.index + 1}. ${spotify.track.title}`;
+    $("now-track-title").textContent = spotify.calendar ? spotify.track.title  // the title of a door has its own number
+      : `${spotify.track.index + 1}. ${spotify.track.title}`;
     renderProgress();
   }
   if (hasTrack) {
@@ -1791,22 +1792,77 @@ function calendarCard(calendar, isAdmin) {
       h("div", { class: "calendar-fields" }, h("h3", {}, calendar.name),
         h("p", { class: "muted small" }, [mode, calendar.year, lock].join(" · ")), link));
   }
+  const chapters = calendar.mode === "chapters";
+  const doors = calendar.days.map((d) => d.door);
+  const saveDoors = h("button", { class: "primary", disabled: true, onclick: () => changeDoors({ doors }) }, t("common.save"));
+  const changeDoors = async (what) => {
+    const result = await run(() => api("PUT", `${path}/doors`, what), t("calendar.saved"));
+    if (result) loadCalendars();
+  };
   const rows = calendar.days.map((d) => {
     const when = d.opens ? new Date(`${d.opens}T00:00`).toLocaleDateString() : "–";
-    const state = !calendar.locked || d.open ? t("calendar.state.open") : t("calendar.state.opens", { date: when });
+    const open = !calendar.locked || d.open;
+    const state = open ? t("calendar.state.open") : t("calendar.state.opens", { date: when });
     const figures = d.tags.length ? h("div", { class: "tag-chips" }, ...tagChips(d.tags, loadCalendars),
       d.tags.length > 1 ? h("span", { class: "badge badge-warn small" }, t("calendar.two_figures")) : "")
       : h("span", { class: "badge badge-warn small" }, t("calendar.no_figure"));
-    return h("tr", {}, h("td", {}, t("calendar.day", { day: d.day })), h("td", { class: "small" }, state), h("td", {}, figures));
+    return h("tr", {}, h("td", {}, t("calendar.day", { day: d.day })), h("td", { class: "small" }, state),
+      chapters ? h("td", {}, doorCell(calendar, d, doors, isAdmin, open, () => { saveDoors.disabled = false; })) : "",
+      h("td", {}, figures));
   });
   const missing = calendar.days.filter((d) => !d.tags.length).length;
+  const without = chapters ? calendar.days.filter((d) => !d.door).length : 0;
+  const unused = chapters && calendar.tracks.length
+    ? calendar.tracks.filter((track, i) => !doors.some((door) => door && door[0] <= i + 1 && i + 1 <= door[1])).length : 0;
+  const notes = [missing ? t("calendar.missing", { n: missing }) : t("calendar.complete"),
+    chapters ? t("calendar.tracks", { n: calendar.tracks.length }) : "",
+    unused ? t("calendar.unused", { n: unused }) : ""].filter(Boolean).join(" ");
+  // Spotify's page could not be read, or its titles say nothing: the tracks are read again or pasted as links
+  const links = h("textarea", { rows: 3, placeholder: t("calendar.links.placeholder"), "aria-label": t("calendar.links") });
+  const source = chapters && isAdmin ? h("details", { open: !calendar.tracks.length },
+    h("summary", {}, t("calendar.source")),
+    h("p", { class: "muted small" }, t("calendar.source.help")),
+    h("div", { class: "row" }, h("button", { onclick: () => changeDoors({ read: true }) }, t("calendar.read")), links,
+      h("button", { onclick: () => changeDoors({ links: links.value }) }, t("calendar.links.use")))) : "";
   return h("div", { class: "calendar" }, head,
-    h("p", { class: "muted small" }, missing ? t("calendar.missing", { n: missing }) : t("calendar.complete")),
+    h("p", { class: "muted small" }, notes),
+    without ? h("p", { class: "notice" }, t("calendar.without_tracks", { n: without })) : "",
     h("details", {}, h("summary", {}, t("calendar.days")),
       h("div", { class: "table-wrap" }, h("table", { class: "table" },
         h("thead", {}, h("tr", {}, h("th", {}, t("calendar.column.day")), h("th", {}, t("calendar.column.state")),
-          h("th", {}, t("calendar.column.figure")))),
-        h("tbody", {}, ...rows)))));
+          chapters ? h("th", {}, t("calendar.column.tracks")) : "", h("th", {}, t("calendar.column.figure")))),
+        h("tbody", {}, ...rows))),
+      chapters && isAdmin && calendar.tracks.length ? h("div", { class: "row" }, saveDoors) : ""),
+    source);
+}
+
+// the tracks of a day: their titles and length, for admins the first and the last of them. Who is no admin reads no
+// title of a day that is not open yet
+function doorCell(calendar, d, doors, isAdmin, open, changed) {
+  const text = h("div", { class: "muted small" });
+  const show = () => {
+    const door = doors[d.day - 1];
+    const tracks = door ? calendar.tracks.slice(door[0] - 1, door[1]) : [];
+    const seconds = tracks.reduce((sum, track) => sum + track.seconds, 0);
+    const titles = isAdmin || open ? tracks.map((track) => track.title).filter(Boolean).join(" · ") : "";
+    text.replaceChildren(tracks.length ? [titles, seconds ? formatTime(seconds) : ""].filter(Boolean).join(" – ")
+      : h("span", { class: "badge badge-warn small" }, t("calendar.no_tracks")));
+  };
+  show();
+  if (!isAdmin || !calendar.tracks.length) return text;
+  const input = (value, label) => h("input", { type: "number", min: 1, max: calendar.tracks.length, value: value || "",
+    class: "inline-input door-input", "aria-label": label });
+  const from = input(d.door && d.door[0], t("calendar.door.first"));
+  const to = input(d.door && d.door[1], t("calendar.door.last"));
+  const edited = () => {
+    const [first, last] = [Number(from.value), Number(to.value)];
+    doors[d.day - 1] = first && last ? [first, last] : null;
+    changed();
+    show();
+  };
+  from.addEventListener("input", edited);
+  to.addEventListener("input", edited);
+  return h("div", {}, h("div", { class: "door" }, from, "–", to), text);
 }
 
 $("calendar-new").year.value = new Date().getFullYear();

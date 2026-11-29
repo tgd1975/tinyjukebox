@@ -11,6 +11,11 @@ Soloist are queued. What the player does:
 - **The place of the track** follows from the queue: the track that starts is the next one or the one before.
 - **The end:** a track that Spotify added by itself (``source: autoplay``), or nothing plays any more after the last
   track - the player pauses there: finished.
+- **A door of a calendar** (:attr:`SpotifyPlayer.door`, docs/developer/architecture.md, section 4.2): its tracks, each
+  started directly with ``play spotify:track:...`` - nothing is skipped. After a track played like this Spotify may go
+  on with something else (autoplay), so the box ends it itself: shortly before its end it asks Soloist for the
+  position, drops the sound at the end and starts the next track. If Soloist does not tell the position, what it does
+  after the end is the sign. The player is finished after the last track.
 - **The phone has no influence**: what the box did not ask for itself is undone - a pause, another track,
   shuffle, repeat, the volume. Music started elsewhere with the account of the box takes the playback away: the
   player is "elsewhere" until "play" takes it back.
@@ -58,6 +63,15 @@ WAIT = 10.0
 """Seconds the player waits for an answer of Soloist (a track that starts, the login)."""
 END_TOLERANCE = 3.0
 """A track counts as played to its end if no more than this is left."""
+END_WATCH = 2.0
+"""Seconds before the end of a track of a door at which Soloist is asked for the exact position."""
+BACK_LIMIT = 3.0
+"""Up to this second of a track of a door "back" goes to the track before, later to the start of the track."""
+TRACK_WAIT = 4.0
+"""Seconds the player waits for the track of a door before it takes one that is as long for it (Spotify may play
+another address of the same recording)."""
+LENGTH_TOLERANCE = 2.0
+"""... and by how many seconds they may differ."""
 
 
 class SpotifyState(Enum):
@@ -169,11 +183,14 @@ class SpotifyPlayer:
         """Soloist says that the box has no login: the account is not connected any more."""
         self.on_output_lost: Callable[[], None] = lambda: None
         """``aplay`` failed on the headset: it has gone."""
-        self.first = 0
-        """The place of the track where "from the beginning" starts - a chapter of a calendar."""
-        self.single = False
-        """Only the track at :attr:`first` plays - a chapter of a calendar: at its end, and with "next", the player is
-        finished, and "back" goes to the beginning of the track."""
+        self.door: tuple[Track, ...] = ()
+        """The tracks of a door of a calendar: only they are played, one after the other. Empty: the entry."""
+        self._other: Track | None = None  # another track than the one of the door that was asked for
+        self._wanted = False  # a track of the door was asked for, it has not started yet
+        self._end_asked = False  # Soloist was asked for the position near the end of the track ...
+        self._end_known = False  # ... and told it: the box ends the track by itself
+        self._before = (0.0, 0.0)  # the position before Soloist told the last one: seconds, when (clock)
+        self._hushed_at: float | None = None  # the last track of a door has ended: its sound is heard to the end
         self._onward = False
 
     # --- what the box asks for ---------------------------------------------------------------------------------------
@@ -237,6 +254,9 @@ class SpotifyPlayer:
         seconds = (position + max(0.0, self._wall() * 1000 - at) * speed) / 1000
         if track.length is not None:
             seconds = min(seconds, track.length)
+        if self.door and track.index < len(self.door):  # the address that was asked for, whatever Spotify plays
+            own = self.door[track.index]
+            track = replace(track, uri=own.uri, title=track.title or own.title) if track.uri is not None else track
         return track, max(0.0, seconds)
 
     # --- what Soloist says (engine.Listener) -------------------------------------------------------------------------
@@ -285,7 +305,7 @@ class SpotifyPlayer:
         if self._deferred:
             return self._deferred.pop(0)
         try:
-            return self._queue.get(timeout=1.0)
+            return self._queue.get(timeout=self._wait_for_end())
         except queue.Empty:
             return "tick", None
 
@@ -318,6 +338,7 @@ class SpotifyPlayer:
             if self._state not in (SpotifyState.STOPPED, SpotifyState.ERROR):
                 raise self._ended(kind, value)
         elif kind == "tick":
+            self._watch_end()
             self._tick()
         elif kind == "output":
             self._restart_output()
@@ -336,12 +357,8 @@ class SpotifyPlayer:
             self._own("play")
             self._sound()
             self._set_state(SpotifyState.PLAYING)
-        elif kind == "next" and self.single and self._state in (SpotifyState.PLAYING, SpotifyState.PAUSED):
-            self._finished()  # the next track is the next day
-        elif kind == "prev" and self.single and self._state in (SpotifyState.PLAYING, SpotifyState.PAUSED):
-            self._own("seek", "0")  # the track before is the day before
-            with self._lock:
-                self._anchor = (0.0, self._wall() * 1000, 1.0 if self._state == SpotifyState.PLAYING else 0.0)
+        elif kind in ("next", "prev") and self.door and self._state in (SpotifyState.PLAYING, SpotifyState.PAUSED):
+            self._within_door(kind)
         elif kind in ("next", "prev") and self._state in (SpotifyState.PLAYING, SpotifyState.PAUSED):
             self._own(kind)
             if self._state == SpotifyState.PAUSED:
@@ -349,12 +366,13 @@ class SpotifyPlayer:
         elif kind == "restart" or (kind == "prev" and self._state == SpotifyState.FINISHED):
             with self._lock:
                 self._onward = False
-                self._track, self._anchor = Track(self.first), (0.0, self._wall() * 1000, 0.0)
+                self._track, self._anchor = Track(), (0.0, self._wall() * 1000, 0.0)
             if self._soloist is None:  # Soloist ended in the pause
                 self._begin()
                 return
             self._set_state(SpotifyState.CONNECTING)  # if Soloist ends on the way, it is started again
-            self._go_to(Track(self.first), 0.0)
+            if not self._go_to(Track(), 0.0) and self.door:
+                raise _Again("the track does not start")
             self._set_state(SpotifyState.PLAYING)
 
     def _lost_login(self) -> bool:
@@ -468,6 +486,8 @@ class SpotifyPlayer:
     def _go_to(self, track: Track, seconds: float, onward: bool = False) -> bool:
         """The entry from the beginning, then to ``track`` and ``seconds``, without sound on the way - ``onward``: to
         the track after it, if the entry has one now (:meth:`start`)."""
+        if self.door:
+            return self._go_to_track(track, seconds)
         self._silence()
         self._skipping = True
         try:
@@ -492,6 +512,156 @@ class SpotifyPlayer:
         if started:
             self._sound()  # not if the box paused on the way
         return started
+
+    def _go_to_track(self, track: Track, seconds: float) -> bool:
+        """A track of the door, directly - without sound until it is at ``seconds``."""
+        wanted = self.door[min(track.index, len(self.door) - 1)]
+        reader = self._engine.reader
+        if reader is not None:
+            reader.hush()
+        self._hushed_at = None
+        self._end_asked = self._end_known = False
+        self._before = (0.0, 0.0)
+        self._skipping, self._wanted, self._other = True, True, None
+        try:
+            with self._lock:
+                self._track = Track(wanted.index)
+            self._own("play", str(wanted.uri))
+            started = self._await(lambda: self._track.uri is not None, min(self._wait, TRACK_WAIT))
+            if not started:
+                started = self._take_other(wanted)
+            if started and seconds > 1:
+                self._own("seek", str(round(seconds * 1000)))
+                with self._lock:
+                    self._anchor = (seconds * 1000, self._wall() * 1000, 1.0)
+        except _Again:
+            with self._lock:  # Soloist ended on the way: the next one goes there again
+                self._track, self._anchor = wanted, (seconds * 1000, self._wall() * 1000, 0.0)
+            raise
+        finally:
+            self._skipping = self._wanted = False
+        if started:
+            self._sound()  # not if the box paused on the way
+        else:
+            with self._lock:
+                self._track, self._anchor = wanted, (seconds * 1000, self._wall() * 1000, 0.0)
+        return started
+
+    def _take_other(self, wanted: Track) -> bool:
+        """Spotify did not start ``wanted`` but another track: is it the same recording under another address?"""
+        other = self._other
+        if other is None or not other.length or not wanted.length:
+            return False
+        if abs(other.length - wanted.length) > LENGTH_TOLERANCE:
+            return False
+        self._logger.info("Spotify plays %s instead of %s", other.uri, wanted.uri)
+        with self._lock:
+            self._track = other
+            self._anchor = (0.0, self._wall() * 1000, 1.0)
+        return True
+
+    def _within_door(self, kind: str) -> None:
+        """ "Next" and "back" stay within the door: after its last track the player is finished, before its first
+        track there is nothing."""
+        track, seconds = self.position()
+        paused = self._state == SpotifyState.PAUSED
+        if kind == "next":
+            if track.index + 1 >= len(self.door):
+                self._finished(to_end=False)
+                return
+            place = track.index + 1
+        else:
+            place = track.index if seconds > BACK_LIMIT else max(0, track.index - 1)
+        if place == track.index:
+            self._own("seek", "0")
+            self._end_asked = self._end_known = False
+            with self._lock:
+                self._anchor = (0.0, self._wall() * 1000, 0.0 if paused else 1.0)
+        else:
+            self.on_track(track, seconds, False)
+            if not self._go_to(self.door[place], 0.0):
+                raise _Again("the track does not start")
+        if paused:
+            self._own("pause")
+
+    def _wait_for_end(self) -> float:
+        """How long to wait for the next command or event: to the end of a track of a door, a second otherwise."""
+        left = self._left()
+        if left is None:
+            return 1.0
+        wait = left if self._end_known else left - END_WATCH
+        return min(1.0, max(0.02, wait)) if self._end_known or not self._end_asked else 1.0
+
+    def _left(self) -> float | None:
+        """Seconds to the end of the track of a door that plays, ``None`` if that is not known."""
+        if not self.door or self._state != SpotifyState.PLAYING or self._skipping:
+            return None
+        track, seconds = self.position()
+        return None if track.length is None else track.length - seconds
+
+    def _watch_end(self) -> None:
+        """Ends a track of a door at its end, before Spotify goes on with something else."""
+        if self._hushed_at is not None and self._clock() - self._hushed_at > 1.0:
+            self._hushed_at = None
+            if self._state == SpotifyState.FINISHED:
+                self._silence()
+        left = self._left()
+        if left is None:
+            return
+        if left > END_WATCH:
+            self._end_asked = self._end_known = False
+        elif not self._end_asked:
+            self._end_asked = True
+            self._end_known = self._ask_position()
+        elif self._end_known and left <= 0.05:
+            self._track_ended()
+
+    def _ask_position(self) -> bool:
+        """Ask Soloist for the position - an estimate of the box may be ahead of a stream that got stuck."""
+        soloist = self._soloist
+        if soloist is None:
+            return False
+        try:
+            now = soloist.json("now", "--json")
+        except SoloistError as e:
+            self._logger.info("%s", e)
+            return False
+        position, item = now.get("position"), now.get("item")
+        if now.get("status") != "playing" or not isinstance(position, dict) or not isinstance(item, dict):
+            return False
+        if item.get("uri") != self._track.uri or not isinstance(position.get("position_ms"), int | float):
+            return False
+        self._position(position)
+        return True
+
+    def _at_end(self) -> bool:
+        """Has the track come to its end - also if Soloist has told the position of what follows already?"""
+        track, seconds = self.position()
+        if track.length is None:
+            return False
+        before, when = self._before
+        recent = self._clock() - when <= END_TOLERANCE
+        return max(seconds, before if recent else 0.0) >= track.length - END_TOLERANCE
+
+    def _track_ended(self) -> None:
+        """A track of the door has ended: the next one, or finished."""
+        track, seconds = self.position()
+        if track.index + 1 >= len(self.door):
+            self._finished()
+            return
+        self.on_track(track, track.length if track.length is not None else seconds, True)
+        if not self._go_to(self.door[track.index + 1], 0.0):
+            raise _Again("the next track does not start")
+
+    def _door_left(self, source: object) -> None:
+        """Soloist plays another track than the one of the door, or none: its end - or the phone, which is undone."""
+        track, seconds = self.position()
+        if self._at_end() or (track.length is None and source == "autoplay"):
+            self._track_ended()
+            return
+        self._logger.info("another track was started from the Spotify app - back to the track of the box")
+        if not self._go_to(track, seconds):
+            raise _Again("the track does not start")
 
     def _play_entry(self) -> bool:
         with self._lock:
@@ -642,6 +812,8 @@ class SpotifyPlayer:
 
     def _position(self, position: object) -> None:
         if isinstance(position, dict) and isinstance(position.get("position_ms"), int | float):
+            if self._track.uri is not None and not self._skipping:
+                self._before = (self.position()[1], self._clock())
             with self._lock:
                 speed = position.get("speed")
                 self._anchor = (
@@ -663,6 +835,9 @@ class SpotifyPlayer:
         if uri is None:
             return
         current = self._track
+        if self._wanted and self.door and uri != self.door[current.index].uri:
+            self._other = _track_of(item, current.index)  # what played before, or another address of the track
+            return
         if uri == current.uri:
             new = _track_of(item, current.index)
             with self._lock:
@@ -671,21 +846,24 @@ class SpotifyPlayer:
         upcoming = [entry for entry in self._upcoming if isinstance(entry, dict)]
         previous = [entry for entry in self._previous if isinstance(entry, dict)]
         source = None
+        if self.door and current.uri is not None and not self._skipping:
+            self._door_left(upcoming[0].get("source") if upcoming else None)
+            return
         if current.uri is None:
-            index = 0
+            index = current.index
         elif upcoming and upcoming[0].get("item", {}).get("uri") == uri:
             index, source = current.index + 1, upcoming[0].get("source")
         elif previous and previous[0].get("item", {}).get("uri") == uri:
             index = max(0, current.index - 1)
         elif self._is_own():
             index = current.index + 1
+        elif self._lone and self._at_end():
+            self._finished()  # an entry of one track has ended, and Spotify goes on with something else
+            return
         else:
             self._logger.info("another track was started from the Spotify app - back to the track of the box")
             track, seconds = self.position()
             self._go_to(track, seconds)
-            return
-        if self.single and current.uri is not None and not self._skipping and index != current.index:
-            self._finished()  # the chapter has ended: the next track belongs to another day
             return
         if current.uri is not None and not self._skipping:
             track, seconds = self.position()
@@ -701,24 +879,41 @@ class SpotifyPlayer:
         self._status = status if isinstance(status, str) else self._status
         if self._skipping or self._state != SpotifyState.PLAYING:
             return
-        if status == "idle":
+        if status == "idle" and self.door:
+            self._door_left(None)
+        elif status == "idle":
             self._finished()
         elif status == "paused" and not self._is_own():
-            track, seconds = self.position()
-            if track.length is not None and seconds >= track.length - END_TOLERANCE and not self._upcoming:
+            if self.door and self._at_end():
+                self._track_ended()
+            elif not self.door and self._at_end() and not self._context_left():
                 self._finished()
             else:
                 self._logger.info("paused from the Spotify app - the box plays on")
                 self._own("play")
 
-    def _finished(self) -> None:
+    @property
+    def _lone(self) -> bool:
+        """The entry is one track or one episode: nothing of it follows."""
+        return self.uri.startswith(("spotify:track:", "spotify:episode:"))
+
+    def _context_left(self) -> bool:
+        """Does a track of the entry itself follow - not one that Spotify adds?"""
+        return any(isinstance(entry, dict) and entry.get("source") != "autoplay" for entry in self._upcoming)
+
+    def _finished(self, to_end: bool = True) -> None:
         if self._state == SpotifyState.FINISHED:
             return
         track, seconds = self.position()
+        reader = self._engine.reader
+        if self.door and to_end and reader is not None:
+            reader.hush()  # the last moment of a door is heard, what Spotify goes on with is not
+            self._hushed_at = self._clock()
         self._own("pause")
-        self._silence()
+        if not (self.door and to_end):
+            self._silence()
         if track.uri is not None:
-            self.on_track(track, seconds, True)
+            self.on_track(track, seconds, to_end)
         self._set_state(SpotifyState.FINISHED)
         self.on_finished()
 

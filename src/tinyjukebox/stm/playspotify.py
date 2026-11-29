@@ -47,8 +47,7 @@ class SpotifyPlayerInterface(Protocol):
     on_track: Callable[[Track, float, bool], None]
     on_finished: Callable[[], None]
     error: str | None
-    first: int
-    single: bool
+    door: tuple[Track, ...]
 
     @property
     def state(self) -> SpotifyState: ...
@@ -170,8 +169,9 @@ class PlaySpotify:
     then, and the tag ends as "cannot be played". ``lost()`` is called when Soloist says that the box has no login.
 
     A calendar (docs/developer/architecture.md, section 4.2): with ``chapters`` the figure of ``day`` plays the
-    chapter of its day and nothing else, from its own position; ``growing`` plays the playlist from the position of
-    the calendar, and finished it continues with a chapter that Spotify has added since - or plays the last one again.
+    tracks of its door and nothing else, from its own position; without such tracks :meth:`start` raises;
+    ``growing`` plays the playlist from the position of the calendar, and finished it continues with a chapter
+    that Spotify has added since - or plays the last one again.
     """
 
     def __init__(
@@ -199,11 +199,15 @@ class PlaySpotify:
         self.player = player_factory(self._logger, entry.uri)
         self.day = day
         self.chapter = isinstance(entry, TargetCalendar) and not entry.growing and day is not None and not test
-        """Only the chapter of the day plays (``first``: its place in the album)."""
+        """Only the tracks of the door of the day play."""
         self.growing = isinstance(entry, TargetCalendar) and entry.growing and not test
-        if self.chapter:
-            assert day is not None  # noqa: S101 - checked above
-            self.player.first, self.player.single = day - 1, True
+        self.door: tuple[Track, ...] = ()
+        if self.chapter and isinstance(entry, TargetCalendar) and day is not None:
+            self.door = tuple(
+                Track(place, track.uri, track.title or None, track.seconds or None)
+                for place, track in enumerate(entry.door(day))
+            )
+            self.player.door = self.door
         self.player.on_state = self._state_changed
         self.player.on_track = self._track_left
         self.player.on_finished = lambda: self._machine.asyncoperate(Transitions.FINISHED)
@@ -257,13 +261,12 @@ class PlaySpotify:
         else:
             self._started = True
             activity = self.activity
-            first = self.player.first if self.chapter else 0
             onward = self.growing and activity is not None and activity.finished and activity.track_uri is not None
             if onward:
                 assert activity is not None  # noqa: S101 - checked above
                 track, seconds = Track(activity.track_id, activity.track_uri), 0.0
-            elif activity is None or activity.finished or (self.chapter and activity.track_id != first):
-                track, seconds = Track(first), 0.0
+            elif activity is None or activity.finished or not self._is_of_door(activity):
+                track, seconds = Track(), 0.0
             else:
                 track, seconds = Track(activity.track_id, activity.track_uri), activity.track_time
             self._logger.info("playing %s from track %d, %.0f s", self.entry.to_text(), track.index, seconds)
@@ -273,6 +276,13 @@ class PlaySpotify:
                 self.player.start(track, seconds)
         self._state_changed(self.player.state)
         self.report(PlaybackStatus.PLAYING)
+
+    def _is_of_door(self, activity: ActivityAlbum) -> bool:
+        """Is the position one of the tracks of the door - or is it no door?"""
+        if not self.chapter:
+            return True
+        place = activity.track_id
+        return 0 <= place < len(self.door) and self.door[place].uri == activity.track_uri
 
     def save(self, finished: bool = False) -> None:
         """The position into the activity of the tag."""
@@ -324,6 +334,8 @@ class PlaySpotify:
     def start(self) -> None:
         """Start the playback. :raises Exception: if Spotify cannot play on this box."""
         self._check()
+        if self.chapter and not self.door:
+            raise RuntimeError(f"the calendar has no tracks for day {self.day}")
         try:
             self._machine.start()
         except Exception:

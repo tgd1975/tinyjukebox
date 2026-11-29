@@ -197,6 +197,10 @@ class PipeReader:
         self.muted = True
         self.restart_output()
 
+    def hush(self) -> None:
+        """Drop the sound from now on; what ``aplay`` has already is heard to its end."""
+        self.muted = True
+
     def sound(self) -> None:
         """Hand the sound to ``aplay`` again."""
         self.last_sound = self._clock()

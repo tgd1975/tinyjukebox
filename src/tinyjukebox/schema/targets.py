@@ -93,13 +93,48 @@ schema: dict[str, Any] = {
                         "pattern": "^spotify:(album|playlist):[A-Za-z0-9]{1,64}$",
                     },
                     "mode": {
-                        "description": "chapters: all are there, day n plays chapter n; growing: Spotify adds one "
-                        "every day, the figures share one position",
+                        "description": "chapters: all are there, day n plays the tracks of its door; growing: Spotify "
+                        "adds one every day, the figures share one position",
                         "type": "string",
                         "enum": ["chapters", "growing"],
                     },
                     "year": {"description": "year of the December of the calendar", "type": "integer"},
                     "locked": {"description": "day n plays only from n December on", "type": "boolean"},
+                    "tracks": {
+                        "description": "the tracks of the source (chapters)",
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["uri"],
+                            "additionalProperties": False,
+                            "properties": {
+                                "uri": {
+                                    "description": "address of the track",
+                                    "type": "string",
+                                    "pattern": "^spotify:(track|episode):[A-Za-z0-9]{1,64}$",
+                                },
+                                "title": {"description": "title of the track", "type": "string"},
+                                "seconds": {"description": "its length, 0 if not known", "type": "number"},
+                            },
+                        },
+                    },
+                    "doors": {
+                        "description": "first and last track of each of the 24 days, counted from 1 (null: none)",
+                        "type": "array",
+                        "minItems": 24,
+                        "maxItems": 24,
+                        "items": {
+                            "oneOf": [
+                                {"type": "null"},
+                                {
+                                    "type": "array",
+                                    "minItems": 2,
+                                    "maxItems": 2,
+                                    "items": {"type": "integer", "minimum": 1},
+                                },
+                            ]
+                        },
+                    },
                     "cover": {
                         "description": "cover of the calendar: name of an image in the images folder",
                         "type": "string",

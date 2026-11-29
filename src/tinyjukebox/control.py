@@ -29,6 +29,7 @@ from tinyjukebox.data.tag import Tag
 from tinyjukebox.data.tags import Tags
 from tinyjukebox.data.target import (
     CALENDAR_DAYS,
+    CalendarTrack,
     TargetAlbum,
     TargetCalendar,
     TargetRadio,
@@ -59,6 +60,7 @@ from tinyjukebox.rgbled import RGBLed
 from tinyjukebox.slots import COMMANDS, Slots
 from tinyjukebox.spotify.account import SpotifyAccount, Unavailable
 from tinyjukebox.spotify.oembed import Found, look_up
+from tinyjukebox.spotify.tracklist import pasted_tracks, propose_doors, read_tracks
 from tinyjukebox.stm.stmoperation import AlbumControl
 from tinyjukebox.sync.box import BoxSync
 from tinyjukebox.sync.client import HttpError, Unreachable, WrongCertificate
@@ -152,6 +154,8 @@ class CatalogControl:
         self._lock = threading.RLock()
         self.spotify_lookup: Callable[[str], Found] = lambda uri: look_up(uri, self._logger)
         """Name and cover of an entry of Spotify (tests replace it)."""
+        self.calendar_tracks: Callable[[str], list[CalendarTrack]] = lambda uri: read_tracks(uri, self._logger)
+        """The tracks of an album or a playlist of Spotify (tests replace it)."""
         self.open_days = OpenDays(None, logger)
         """Which days of the calendars are open here (a box keeps them in a file)."""
 
@@ -323,6 +327,8 @@ class CatalogControl:
                     "opens": calendar.opens(day).isoformat() if calendar.year else None,
                     "open": self._day_open(calendar, day),
                     "tags": [{"uid": t.tag_uid, "name": t.tag_name} for t in figures if t.day == day],
+                    "door": calendar.doors[day - 1],
+                    "seconds": round(sum(track.seconds for track in calendar.door(day))),
                 }
             )
         return {
@@ -337,6 +343,7 @@ class CatalogControl:
             "cover": self._cover(calendar),
             "created": calendar.created,
             "days": days,
+            "tracks": [track.to_dict() for track in calendar.tracks],
             "tags": [{"uid": t.tag_uid, "name": t.tag_name, "day": t.day} for t in figures],
         }
 
@@ -935,12 +942,15 @@ class CatalogControl:
         if uri is None or checked_mode is None or checked_year is None:
             raise BadRequest("a calendar needs its link, its kind and its year.", code="calendar.invalid")
         found = self.spotify_lookup(uri)  # not under the lock: it asks Spotify
+        tracks = self.calendar_tracks(uri)
         if name is None or (isinstance(name, str) and not name.strip()):
             name = found.name or spotify_link(uri)
         with self._lock:
             try:
                 calendar = self._targets.add_target(
                     {
+                        "tracks": [track.to_dict() for track in tracks],
+                        "doors": propose_doors(tracks),
                         "target-type": TargetType.calendar.name,
                         "name": name,
                         "uri": uri,
@@ -969,10 +979,15 @@ class CatalogControl:
         year: object = None,
         locked: object = None,
     ) -> dict[str, Any]:
-        """Change what is given (``None``: unchanged). A figure that is playing is evaluated again."""
+        """Change what is given (``None``: unchanged). A figure that is playing is evaluated again. Another link brings
+        other tracks, with a new proposal for the doors."""
         uri, checked_mode, checked_year = self._calendar_values(link, mode, year)
+        new_source = uri is not None and uri != self._calendar(calendar_id).uri
+        tracks = self.calendar_tracks(uri) if new_source and uri is not None else []
         with self._lock:
             calendar = self._calendar(calendar_id)
+            if new_source:
+                calendar.set_tracks(tracks, propose_doors(tracks))
             try:
                 calendar.update_calendar(
                     None if name is None else check_station_name(name),
@@ -983,6 +998,37 @@ class CatalogControl:
                 )
             except ValueError as e:
                 raise BadRequest(str(e), code="calendar.invalid") from None
+            if self._is_playing(calendar.target_id) or self._current_is_figure_of(calendar):
+                self._recheck_tag()
+            return self._calendar_dict(calendar)
+
+    def set_calendar_doors(
+        self, calendar_id: object, doors: object = None, links: object = None, read: object = False
+    ) -> dict[str, Any]:
+        """The tracks of a calendar and those of each day: ``read`` reads the tracks from Spotify again, ``links`` are
+        the links of the tracks, one per line (if Spotify's page cannot be read) - both propose the doors anew.
+        ``doors``: 24 times first and last track, counted from 1, or ``None``."""
+        tracks: list[CalendarTrack] | None = None
+        if read:
+            tracks = self.calendar_tracks(self._calendar(calendar_id).uri)  # not under the lock: it asks Spotify
+            if not tracks:
+                raise Conflict("Spotify did not say the tracks.", code="calendar.no_tracks")
+        elif links is not None:
+            try:
+                tracks = pasted_tracks(str(links))
+            except ValueError as e:
+                raise BadRequest(str(e), code="calendar.links") from None
+            if not tracks:
+                raise BadRequest("no links.", code="calendar.links")
+        with self._lock:
+            calendar = self._calendar(calendar_id)
+            try:
+                if tracks is not None:
+                    calendar.set_tracks(tracks, propose_doors(tracks) if doors is None else doors)
+                else:
+                    calendar.set_tracks(calendar.tracks, doors)
+            except ValueError as e:
+                raise BadRequest(str(e), code="calendar.doors") from None
             if self._is_playing(calendar.target_id) or self._current_is_figure_of(calendar):
                 self._recheck_tag()
             return self._calendar_dict(calendar)

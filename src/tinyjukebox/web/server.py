@@ -634,6 +634,7 @@ class RestApi:
             Route("GET", "/api/calendars/{id}", lambda r: Response(data=c.get_calendar(r.params["id"])), "user"),
             Route("PATCH", "/api/calendars/{id}", self._update_calendar, "admin"),
             Route("DELETE", "/api/calendars/{id}", lambda r: done(lambda: c.delete_calendar(r.params["id"])), "admin"),
+            Route("PUT", "/api/calendars/{id}/doors", self._set_calendar_doors, "admin"),
             Route("GET", "/api/calendars/{id}/cover", self._calendar_cover, "user"),
             Route("PUT", "/api/calendars/{id}/cover", self._set_calendar_cover, "admin"),
             Route("GET", "/api/activities", lambda r: Response(data=c.list_activities()), "user"),
@@ -1035,6 +1036,14 @@ class RestApi:
                 data.get("mode"),
                 data.get("year"),
                 data.get("locked"),
+            )
+        )
+
+    def _set_calendar_doors(self, request: Request) -> Response:
+        data = request.json()
+        return Response(
+            data=self.control.set_calendar_doors(
+                request.params["id"], data.get("doors"), data.get("links"), data.get("read", False)
             )
         )
 

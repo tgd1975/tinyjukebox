@@ -8,6 +8,7 @@ import re
 import urllib.parse
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 import mutagen
@@ -25,6 +26,8 @@ __all__ = [
     "CALENDAR_MODES",
     "SPOTIFY_KINDS",
     "ATarget",
+    "CalendarTrack",
+    "Door",
     "Target",
     "TargetAlbum",
     "TargetCalendar",
@@ -32,6 +35,7 @@ __all__ = [
     "TargetSpotify",
     "check_album_title",
     "check_calendar_day",
+    "check_calendar_doors",
     "check_calendar_link",
     "check_calendar_mode",
     "check_calendar_year",
@@ -53,7 +57,7 @@ _COMMON_FIELDS = ("target-id", "target-type", "created", "cover")
 _ALBUM_FIELDS = (*_COMMON_FIELDS, "album-folder", "playlist", "title")
 _RADIO_FIELDS = (*_COMMON_FIELDS, "name", "url")
 _SPOTIFY_FIELDS = (*_COMMON_FIELDS, "name", "uri")
-_CALENDAR_FIELDS = (*_SPOTIFY_FIELDS, "mode", "year", "locked")
+_CALENDAR_FIELDS = (*_SPOTIFY_FIELDS, "mode", "year", "locked", "tracks", "doors")
 
 
 def is_mp3_filename(name: str) -> bool:
@@ -578,8 +582,8 @@ class TargetSpotify(ATarget):
 CALENDAR_DAYS = 24
 """The days of an advent calendar: 1 to 24 December."""
 CALENDAR_MODES = ("chapters", "growing")
-"""``chapters``: all chapters are there, day n plays chapter n; ``growing``: Spotify adds a chapter every day, and all
-figures continue one position."""
+"""``chapters``: all chapters are there, day n plays the tracks of its door; ``growing``: Spotify adds a chapter every
+day, and all figures continue one position."""
 CALENDAR_KINDS = ("album", "playlist")
 """What the source of a calendar can be - a podcast lists its newest episode first."""
 MIN_CALENDAR_YEAR = 2000
@@ -616,14 +620,52 @@ def check_calendar_day(day: object) -> int:
     return day
 
 
+@dataclass(frozen=True)
+class CalendarTrack:
+    """A track of the source of a calendar: its address, title and length in seconds (0: not known)."""
+
+    uri: str
+    title: str = ""
+    seconds: float = 0.0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"uri": self.uri, "title": self.title, "seconds": self.seconds}
+
+
+Door = tuple[int, int]
+"""The first and the last track of a day, counted from 1."""
+
+
+def check_calendar_doors(doors: object, tracks: int) -> list[Door | None]:
+    """24 times the first and last track of a day (``None``: none). :raises ValueError:"""
+    if not isinstance(doors, list | tuple) or len(doors) != CALENDAR_DAYS:
+        raise ValueError(f"a calendar has {CALENDAR_DAYS} days.")
+    checked: list[Door | None] = []
+    for day, door in enumerate(doors, 1):
+        if door is None:
+            checked.append(None)
+            continue
+        if not isinstance(door, list | tuple) or len(door) != 2 or not all(type(place) is int for place in door):
+            raise ValueError(f"day {day}: first and last track are numbers.")
+        first, last = door
+        if not 1 <= first <= last <= tracks:
+            raise ValueError(f"day {day}: the tracks are from 1 to {tracks}, the first not after the last.")
+        checked.append((first, last))
+    return checked
+
+
 class TargetCalendar(TargetSpotify):
     """Entry of ``targets.json`` - an advent calendar of Spotify, whose figures are tags linked with their day::
 
         {"target-id": "31", "target-type": "calendar", "name": "Adventskalender 2026", "uri": "spotify:album:...",
-         "mode": "chapters", "year": 2026, "locked": true, "created": "...", "cover": "spotify-1a2b3c4d.jpg"}
+         "mode": "chapters", "year": 2026, "locked": true, "created": "...", "cover": "spotify-1a2b3c4d.jpg",
+         "tracks": [{"uri": "spotify:track:...", "title": "1. Türchen", "seconds": 333.0}, ...],
+         "doors": [[1, 3], [4, 4], null, ...]}
 
     ``mode``: :data:`CALENDAR_MODES`; ``uri``: an album or a playlist (:data:`CALENDAR_KINDS`); ``locked``: day n
-    plays only from n December of ``year`` on. It plays like an entry of Spotify, so it is one.
+    plays only from n December of ``year`` on. ``tracks`` are the tracks of the source, ``doors`` the first and the
+    last of them for each of the 24 days (``chapters``; :mod:`tinyjukebox.spotify.tracklist`). It plays like an entry
+    of Spotify, so it is one.
     """
 
     def load(self, target_dict: dict[str, Any]) -> None:
@@ -632,6 +674,28 @@ class TargetCalendar(TargetSpotify):
         self.mode: str = target_dict.get("mode", "")
         self.year: int = target_dict.get("year", 0)
         self.locked: bool = target_dict.get("locked", True)
+        self.tracks = [
+            CalendarTrack(track["uri"], track.get("title", ""), track.get("seconds", 0.0))
+            for track in target_dict.get("tracks") or []
+        ]
+        try:
+            self.doors = check_calendar_doors(target_dict["doors"], len(self.tracks))
+        except (KeyError, ValueError):  # not set yet, or no doors this version can use: no day plays
+            self.doors = [None] * CALENDAR_DAYS
+
+    def door(self, day: int) -> list[CalendarTrack]:
+        """The tracks that the figure of ``day`` plays (``chapters``) - empty: they are not set."""
+        door = self.doors[day - 1]
+        return [] if door is None else self.tracks[door[0] - 1 : door[1]]
+
+    def set_tracks(self, tracks: list[CalendarTrack], doors: object) -> None:
+        """The tracks of the source and those of each day. :raises ValueError: nothing is changed then."""
+        checked = check_calendar_doors(doors, len(tracks))
+        if (tracks, checked) == (self.tracks, self.doors):
+            return
+        self._logger.info("set_tracks - %d tracks, doors %s", len(tracks), checked)
+        self.tracks, self.doors = tracks, checked
+        self._update_json()
 
     @property
     def growing(self) -> bool:
@@ -707,6 +771,9 @@ class TargetCalendar(TargetSpotify):
         finally:
             self.extra = extra
         result.update({"mode": self.mode, "year": self.year, "locked": self.locked})
+        if self.tracks:
+            result["tracks"] = [track.to_dict() for track in self.tracks]
+            result["doors"] = [None if door is None else list(door) for door in self.doors]
         return {**result, **self.extra}
 
     def to_text(self, compact: bool = True) -> str:
